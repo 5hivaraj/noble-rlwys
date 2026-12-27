@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" role="img">
+  <title>Flag Poles</title>
+  <rect width="640" height="400" fill="#16130f"/>
+  <rect x="28" y="28" width="584" height="344" rx="18" fill="none" stroke="#3a342c"/>
+  <g stroke="#a39888" stroke-width="6" stroke-linecap="round">
+    <path d="M170 300V96M320 300V72M470 300V96"/>
+  </g>
+  <path d="M170 102h78l-16 22 16 22h-78" fill="#e2a23a"/>
+  <path d="M320 78h92l-18 26 18 26h-92" fill="#f3eee6"/>
+  <path d="M470 102h78l-16 22 16 22h-78" fill="#e2a23a"/>
+  <path d="M110 300h420" stroke="#3a342c" stroke-width="8"/>
+  <text x="110" y="352" fill="#a39888" font-family="Georgia, serif" font-size="18">Not yet recorded</text>
+</svg>

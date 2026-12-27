@@ -1,0 +1,25 @@
+[Unit]
+Description=Pearl railway inventory
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pearl-railway
+Group=pearl-railway
+WorkingDirectory=/opt/pearl-railway
+Environment=PHOTO_BUCKET=pearl-railway-photos
+Environment=AWS_DEFAULT_REGION=ap-south-1
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=/etc/pearl-railway.env
+ExecStart=/opt/pearl-railway/.venv/bin/python /opt/pearl-railway/server.py
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

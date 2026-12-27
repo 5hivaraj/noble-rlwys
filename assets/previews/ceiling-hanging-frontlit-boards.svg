@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" role="img">
+  <title>Ceiling Hanging Frontlit Boards</title>
+  <rect width="640" height="400" fill="#16130f"/>
+  <rect x="28" y="28" width="584" height="344" rx="18" fill="none" stroke="#3a342c"/>
+  <path d="M70 78h500" stroke="#e2a23a" stroke-width="6"/>
+  <g stroke="#a39888" stroke-width="3">
+    <path d="M150 78v48M250 78v48M390 78v36M490 78v36"/>
+  </g>
+  <rect x="128" y="126" width="146" height="96" fill="#f3eee6"/>
+  <rect x="366" y="114" width="146" height="72" fill="#f3eee6"/>
+  <text x="148" y="182" fill="#16130f" font-family="Georgia, serif" font-size="18">HANGING</text>
+  <text x="70" y="340" fill="#a39888" font-family="Georgia, serif" font-size="18">From the concourse ceiling</text>
+</svg>

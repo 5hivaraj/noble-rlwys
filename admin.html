@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <title>Admin Console — Pearl Tech Solutions | Railway Inventory</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/admin.css?v=2">
+</head>
+<body>
+  <header class="admin-topbar">
+    <div class="admin-brand">
+      <a href="/" class="admin-logo-link" title="Back to live site">
+        <img src="/assets/pearl-tech-solutions.jpg" width="800" height="179" alt="Pearl Tech Solutions" class="admin-logo">
+      </a>
+      <span class="admin-badge">Admin Console</span>
+    </div>
+    <div class="admin-top-actions">
+      <a href="/" class="btn btn-ghost">View Live Site</a>
+      <button type="button" id="btn-logout" class="btn btn-outline" hidden>Sign Out</button>
+    </div>
+  </header>
+
+  <main id="login-view" class="login-wrap" hidden>
+    <div class="login-card">
+      <h1>Admin Sign In</h1>
+      <p class="muted">Manage states, cities, media types, and S3 photos for <strong>railway-ads.com</strong>.</p>
+      <form id="login-form">
+        <label class="field-label">
+          <span>Admin Password</span>
+          <input id="login-password" type="password" autocomplete="current-password" required>
+        </label>
+        <p id="login-error" class="form-error" hidden></p>
+        <button type="submit" id="login-submit" class="btn btn-primary btn-full">Sign In</button>
+      </form>
+    </div>
+  </main>
+
+  <main id="dashboard-view" class="admin-shell" hidden>
+    <section id="kpi-strip" class="kpi-strip" aria-label="Inventory summary"></section>
+
+    <nav class="tab-bar" role="tablist" aria-label="Admin sections">
+      <button type="button" class="tab-btn is-active" data-tab="cities" role="tab" aria-selected="true">Cities &amp; Inventory</button>
+      <button type="button" class="tab-btn" data-tab="states" role="tab" aria-selected="false">States</button>
+      <button type="button" class="tab-btn" data-tab="media" role="tab" aria-selected="false">Media Types</button>
+      <button type="button" class="tab-btn" data-tab="photos" role="tab" aria-selected="false">S3 Photos</button>
+    </nav>
+
+    <!-- CITIES TAB -->
+    <section id="tab-cities" class="tab-panel">
+      <div class="panel-card">
+        <div class="panel-head">
+          <div>
+            <h2>Cities / Stations</h2>
+            <p class="muted">Add cities, edit media sizes, face counts, areas, and download per-city catalogues.</p>
+          </div>
+          <div class="panel-actions">
+            <a href="/api/catalogue/pdf?all=1" class="btn btn-outline">Full PDF</a>
+            <a href="/api/catalogue/xlsx?all=1" class="btn btn-outline">Full Excel</a>
+            <button type="button" id="btn-open-add-city" class="btn btn-primary">+ Add City / Station</button>
+          </div>
+        </div>
+        <div class="toolbar">
+          <label class="inline-field">
+            <span>State</span>
+            <select id="filter-city-state"></select>
+          </label>
+          <label class="inline-field grow">
+            <span>Search city</span>
+            <input id="filter-city-search" type="search" placeholder="Type city or station name...">
+          </label>
+          <span id="city-count-label" class="muted count-pill"></span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>City / Station</th>
+                <th>State</th>
+                <th class="num">Formats</th>
+                <th class="num">Faces</th>
+                <th class="num">Area (Sq Ft)</th>
+                <th class="num">S3 Photos</th>
+                <th class="actions-col">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="cities-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- STATES TAB -->
+    <section id="tab-states" class="tab-panel" hidden>
+      <div class="panel-card">
+        <div class="panel-head">
+          <div>
+            <h2>States</h2>
+            <p class="muted">Add new states, rename existing ones, or change the order shown on the public site.</p>
+          </div>
+        </div>
+        <form id="add-state-form" class="inline-create">
+          <input id="new-state-name" type="text" placeholder="New state name (e.g. Kerala)" required maxlength="120">
+          <button type="submit" class="btn btn-primary">+ Add State</button>
+        </form>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Order</th>
+                <th>State Name</th>
+                <th>Slug ID</th>
+                <th class="num">Cities</th>
+                <th class="num">Faces</th>
+                <th class="num">Area (Sq Ft)</th>
+                <th class="actions-col">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="states-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- MEDIA TYPES TAB -->
+    <section id="tab-media" class="tab-panel" hidden>
+      <div class="panel-card">
+        <div class="panel-head">
+          <div>
+            <h2>Media Types (Formats)</h2>
+            <p class="muted">Manage the display and signage formats available when adding station inventory.</p>
+          </div>
+          <button type="button" id="btn-open-add-media" class="btn btn-primary">+ Add Media Type</button>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Icon</th>
+                <th>Media Name</th>
+                <th>Alias</th>
+                <th class="num">Cities</th>
+                <th class="num">Faces</th>
+                <th class="num">Area (Sq Ft)</th>
+                <th>Area Type</th>
+                <th class="actions-col">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="media-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- S3 PHOTOS TAB -->
+    <section id="tab-photos" class="tab-panel" hidden>
+      <div class="panel-card">
+        <div class="panel-head">
+          <div>
+            <h2>Upload Photos to S3</h2>
+            <p class="muted">Photos are resized and stored privately in the <code>pearl-railway-photos</code> S3 bucket.</p>
+          </div>
+        </div>
+        <form id="upload-photo-form" class="upload-grid">
+          <label class="field-label">
+            <span>State</span>
+            <select id="up-state" required></select>
+          </label>
+          <label class="field-label">
+            <span>City / Station</span>
+            <select id="up-city" required></select>
+          </label>
+          <label class="field-label">
+            <span>Format (optional)</span>
+            <select id="up-media"></select>
+          </label>
+          <label class="field-label">
+            <span>Images (JPG / PNG / WebP)</span>
+            <input id="up-files" type="file" accept="image/*" multiple required>
+          </label>
+          <div class="upload-submit">
+            <button type="submit" id="btn-upload-s3" class="btn btn-primary">Upload to S3</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-head">
+          <div>
+            <h2>S3 Photo Library</h2>
+            <p class="muted">Browse, reassign, rename, or permanently delete uploaded photos in S3.</p>
+          </div>
+          <span id="photo-count-label" class="muted count-pill"></span>
+        </div>
+        <div class="toolbar">
+          <label class="inline-field">
+            <span>State</span>
+            <select id="filter-photo-state"></select>
+          </label>
+          <label class="inline-field">
+            <span>City</span>
+            <select id="filter-photo-city"></select>
+          </label>
+          <label class="inline-field grow">
+            <span>Search name</span>
+            <input id="filter-photo-search" type="search" placeholder="Search photo filename...">
+          </label>
+        </div>
+        <div id="photos-grid" class="photos-grid"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- MODAL: ADD CITY -->
+  <div id="modal-add-city" class="modal-backdrop" hidden>
+    <div class="modal-card modal-sm">
+      <div class="modal-head">
+        <h3>Add City / Station</h3>
+        <button type="button" class="icon-close" data-close-modal>&times;</button>
+      </div>
+      <form id="add-city-form">
+        <label class="field-label">
+          <span>State</span>
+          <select id="add-city-state" required></select>
+        </label>
+        <label class="field-label">
+          <span>City / Station Name</span>
+          <input id="add-city-name" type="text" placeholder="e.g. Hubballi Jn" required maxlength="140">
+        </label>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost" data-close-modal>Cancel</button>
+          <button type="submit" class="btn btn-primary">Create City</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: EDIT CITY & INVENTORY -->
+  <div id="modal-edit-city" class="modal-backdrop" hidden>
+    <div class="modal-card modal-lg">
+      <div class="modal-head">
+        <div>
+          <h3 id="edit-city-title">Edit City Inventory</h3>
+          <p id="edit-city-sub" class="muted"></p>
+        </div>
+        <button type="button" class="icon-close" data-close-modal>&times;</button>
+      </div>
+      <form id="edit-city-form">
+        <input type="hidden" id="edit-city-state-id">
+        <input type="hidden" id="edit-city-loc-id">
+        <div class="city-name-row">
+          <label class="field-label grow">
+            <span>City / Station Name</span>
+            <input id="edit-city-name" type="text" required maxlength="140">
+          </label>
+          <div class="city-download-links">
+            <a id="edit-city-pdf" href="#" class="btn btn-outline">Download PDF</a>
+            <a id="edit-city-xlsx" href="#" class="btn btn-outline">Download Excel</a>
+          </div>
+        </div>
+        <div class="assets-head">
+          <h4>Media Inventory Rows</h4>
+          <button type="button" id="btn-add-asset-row" class="btn btn-outline btn-sm">+ Add Row</button>
+        </div>
+        <div class="table-wrap assets-editor-wrap">
+          <table class="data-table editor-table">
+            <thead>
+              <tr>
+                <th>Format</th>
+                <th>Size</th>
+                <th class="num">Qty (Faces)</th>
+                <th class="num">Area (Sq Ft)</th>
+                <th>Remarks</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="edit-assets-tbody"></tbody>
+          </table>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost" data-close-modal>Cancel</button>
+          <button type="submit" id="btn-save-city" class="btn btn-primary">Save Changes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: ADD / EDIT MEDIA TYPE -->
+  <div id="modal-media" class="modal-backdrop" hidden>
+    <div class="modal-card modal-sm">
+      <div class="modal-head">
+        <h3 id="media-modal-title">Add Media Type</h3>
+        <button type="button" class="icon-close" data-close-modal>&times;</button>
+      </div>
+      <form id="media-form">
+        <input type="hidden" id="media-edit-id">
+        <label class="field-label">
+          <span>Media Type Name</span>
+          <input id="media-name" type="text" placeholder="e.g. Digital Standees" required maxlength="120">
+        </label>
+        <label class="field-label">
+          <span>Alias (optional)</span>
+          <input id="media-alias" type="text" placeholder="e.g. Standee Displays" maxlength="120">
+        </label>
+        <label class="field-label">
+          <span>Preview Icon</span>
+          <div class="preview-picker">
+            <select id="media-preview"></select>
+            <img id="media-preview-img" src="/assets/previews/default.svg" alt="" class="preview-thumb">
+          </div>
+        </label>
+        <label class="checkbox-row">
+          <input id="media-approx" type="checkbox">
+          <span>Areas for this format are approximate (~)</span>
+        </label>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost" data-close-modal>Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Media Type</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: MOVE / RENAME PHOTO -->
+  <div id="modal-photo" class="modal-backdrop" hidden>
+    <div class="modal-card modal-sm">
+      <div class="modal-head">
+        <h3>Edit S3 Photo</h3>
+        <button type="button" class="icon-close" data-close-modal>&times;</button>
+      </div>
+      <form id="photo-edit-form">
+        <input type="hidden" id="edit-photo-id">
+        <div class="photo-modal-preview">
+          <img id="edit-photo-img" src="" alt="">
+        </div>
+        <label class="field-label">
+          <span>Caption / Filename</span>
+          <input id="edit-photo-name" type="text" required maxlength="120">
+        </label>
+        <label class="field-label">
+          <span>State</span>
+          <select id="edit-photo-state" required></select>
+        </label>
+        <label class="field-label">
+          <span>City / Station</span>
+          <select id="edit-photo-city" required></select>
+        </label>
+        <label class="field-label">
+          <span>Format</span>
+          <select id="edit-photo-media"></select>
+        </label>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost" data-close-modal>Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Photo</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="/admin.js?v=1"></script>
+</body>
+</html>

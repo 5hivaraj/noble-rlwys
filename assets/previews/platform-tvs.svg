@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" role="img">
+  <title>Platform TVs</title>
+  <rect width="640" height="400" fill="#16130f"/>
+  <rect x="28" y="28" width="584" height="344" rx="18" fill="none" stroke="#3a342c"/>
+  <path d="M72 286h496" stroke="#e2a23a" stroke-width="8"/>
+  <path d="M72 306h496" stroke="#3a342c" stroke-width="10"/>
+  <g fill="#221e18" stroke="#f3eee6" stroke-width="3">
+    <rect x="108" y="118" width="120" height="78" rx="4"/>
+    <rect x="260" y="96" width="120" height="100" rx="4"/>
+    <rect x="412" y="118" width="120" height="78" rx="4"/>
+  </g>
+  <g stroke="#e2a23a" stroke-width="3">
+    <path d="M168 118V86M320 96V72M472 118V86"/>
+  </g>
+  <path d="M96 72h448" stroke="#a39888" stroke-width="4"/>
+  <text x="72" y="348" fill="#a39888" font-family="Georgia, serif" font-size="18">Along the platform</text>
+</svg>

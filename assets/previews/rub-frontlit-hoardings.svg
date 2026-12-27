@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" role="img">
+  <title>RUB Frontlit Hoardings</title>
+  <rect width="640" height="400" fill="#16130f"/>
+  <rect x="28" y="28" width="584" height="344" rx="18" fill="none" stroke="#3a342c"/>
+  <path d="M90 300V150h160v150" fill="none" stroke="#a39888" stroke-width="8"/>
+  <path d="M390 300V150h160" fill="none" stroke="#a39888" stroke-width="8"/>
+  <path d="M250 150h140" stroke="#3a342c" stroke-width="16"/>
+  <rect x="168" y="78" width="304" height="64" fill="#f3eee6"/>
+  <text x="196" y="118" fill="#16130f" font-family="Georgia, serif" font-size="22">UNDERPASS</text>
+  <text x="90" y="348" fill="#a39888" font-family="Georgia, serif" font-size="18">Face across the RUB</text>
+</svg>

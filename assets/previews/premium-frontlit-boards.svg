@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" role="img">
+  <title>Premium Frontlit Boards</title>
+  <rect width="640" height="400" fill="#16130f"/>
+  <rect x="28" y="28" width="584" height="344" rx="18" fill="none" stroke="#3a342c"/>
+  <rect x="96" y="92" width="448" height="150" fill="#f3eee6"/>
+  <rect x="96" y="92" width="448" height="10" fill="#e2a23a"/>
+  <path d="M150 242v62M490 242v62" stroke="#a39888" stroke-width="8"/>
+  <path d="M124 304h392" stroke="#3a342c" stroke-width="6"/>
+  <text x="120" y="176" fill="#16130f" font-family="Georgia, serif" font-size="26">FRONTLIT</text>
+  <text x="96" y="352" fill="#a39888" font-family="Georgia, serif" font-size="18">Board on posts</text>
+</svg>

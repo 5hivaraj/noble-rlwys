@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" role="img">
+  <title>DDIS</title>
+  <rect width="640" height="400" fill="#16130f"/>
+  <rect x="28" y="28" width="584" height="344" rx="18" fill="none" stroke="#3a342c"/>
+  <path d="M78 292h484" stroke="#3a342c" stroke-width="8"/>
+  <path d="M96 292v28M544 292v28" stroke="#e2a23a" stroke-width="6" stroke-linecap="round"/>
+  <g fill="#221e18" stroke="#e2a23a" stroke-width="3">
+    <rect x="168" y="78" width="118" height="188" rx="8"/>
+    <rect x="354" y="78" width="118" height="188" rx="8"/>
+  </g>
+  <g fill="#f3eee6" font-family="Georgia, serif" font-size="28" text-anchor="middle">
+    <text x="227" y="168">32"</text>
+    <text x="413" y="168">32"</text>
+  </g>
+  <g fill="#e2a23a" font-family="Georgia, serif" font-size="13" letter-spacing="2">
+    <text x="168" y="248">COUNTER</text>
+    <text x="354" y="248">COUNTER</text>
+  </g>
+  <text x="48" y="338" fill="#a39888" font-family="Georgia, serif" font-size="18">Vertical ticket screens</text>
+</svg>

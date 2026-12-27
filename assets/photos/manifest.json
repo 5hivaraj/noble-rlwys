@@ -1,0 +1,38 @@
+[
+  {
+    "category": "LED Video Walls",
+    "src": "assets/photos/led-video-walls/reference.jpg",
+    "caption": "Supplied site / reference photograph",
+    "project": "Reference"
+  },
+  {
+    "category": "LED Video Walls",
+    "src": "assets/photos/led-video-walls/northgate-daytime.png",
+    "caption": "Daytime installation",
+    "project": "Northgate"
+  },
+  {
+    "category": "LED Video Walls",
+    "src": "assets/photos/led-video-walls/northgate-proposed.png",
+    "caption": "Proposed design",
+    "project": "Northgate"
+  },
+  {
+    "category": "LED Video Walls",
+    "src": "assets/photos/led-video-walls/northgate-executed.png",
+    "caption": "Executed in the same manner",
+    "project": "Northgate"
+  },
+  {
+    "category": "LED Video Walls",
+    "src": "assets/photos/led-video-walls/hcg-pylon.jpg",
+    "caption": "Outdoor LED pylon display",
+    "project": "HCG Indore"
+  },
+  {
+    "category": "LED Video Walls",
+    "src": "assets/photos/led-video-walls/hcg-installation.jpg",
+    "caption": "Outdoor LED display installation",
+    "project": "HCG Indore"
+  }
+]

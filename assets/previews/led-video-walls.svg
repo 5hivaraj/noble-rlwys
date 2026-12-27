@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" role="img">
+  <title>LED Video Walls</title>
+  <rect width="640" height="400" fill="#16130f"/>
+  <rect x="28" y="28" width="584" height="344" rx="18" fill="none" stroke="#3a342c"/>
+  <rect x="150" y="62" width="340" height="230" rx="6" fill="#221e18" stroke="#e2a23a" stroke-width="3"/>
+  <g stroke="#3a342c" stroke-width="2">
+    <path d="M150 108h340M150 154h340M150 200h340M150 246h340"/>
+    <path d="M218 62v230M286 62v230M354 62v230M422 62v230"/>
+  </g>
+  <rect x="292" y="292" width="56" height="28" fill="#e2a23a"/>
+  <path d="M250 320h140" stroke="#a39888" stroke-width="6" stroke-linecap="round"/>
+  <text x="150" y="356" fill="#a39888" font-family="Georgia, serif" font-size="18">Module wall</text>
+</svg>

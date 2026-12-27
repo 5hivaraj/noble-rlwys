@@ -1,0 +1,6 @@
+boto3>=1.40,<2
+Flask>=3.1,<4
+openpyxl>=3.1,<4
+Pillow>=12.3,<13
+reportlab>=4.2,<5
+waitress>=3.0.2,<4

@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <title>Pearl Tech Solutions | Railway Inventory</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css?v=21">
+</head>
+<body>
+  <section id="welcome-cover">
+    <span class="cover-corner cover-corner-tl" aria-hidden="true"></span>
+    <span class="cover-corner cover-corner-tr" aria-hidden="true"></span>
+    <span class="cover-corner cover-corner-bl" aria-hidden="true"></span>
+    <span class="cover-corner cover-corner-br" aria-hidden="true"></span>
+    <div class="cover-top-bar">
+      <div class="logo-glass-badge">
+        <img class="brand-logo" src="assets/pearl-tech-solutions.jpg" width="800" height="179" alt="Pearl Tech Solutions">
+      </div>
+      <div class="live-badge">
+        <span class="live-dot"></span>
+        11 December 2026 Inventory
+      </div>
+    </div>
+    <div class="cover-glass-card">
+      <div class="cover-pill">SOUTH INDIA RAILWAY MEDIA NETWORK</div>
+      <h1>Welcome to the railway inventory</h1>
+      <p>Explore digital LED screens, lit boards, and platform displays across the railway locations in this inventory.</p>
+      <button class="enter-btn" type="button" data-enter-inventory>
+        <span>Enter Live Inventory</span>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="5" y1="12" x2="19" y2="12"></line>
+          <polyline points="12 5 19 12 12 19"></polyline>
+        </svg>
+      </button>
+    </div>
+    <div class="cover-stats cover-stats-dock">
+      <div class="cover-stat-item">
+        <span class="stat-icon-box" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 1.5"/></svg>
+        </span>
+        <div>
+          <span>States Covered</span>
+          <strong id="cover-states">5 States</strong>
+        </div>
+      </div>
+      <div class="cover-stat-item">
+        <span class="stat-icon-box" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 21s7-6.2 7-11a7 7 0 1 0-14 0c0 4.8 7 11 7 11z"/><circle cx="12" cy="10" r="2.2"/></svg>
+        </span>
+        <div>
+          <span>Station Locations</span>
+          <strong id="cover-hubs">108 Hubs</strong>
+        </div>
+      </div>
+      <div class="cover-stat-item">
+        <span class="stat-icon-box" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 3H4v4M16 3h4v4M8 21H4v-4M16 21h4v-4"/></svg>
+        </span>
+        <div>
+          <span>Total Media Area</span>
+          <strong id="cover-area">36,477.5 Sq Ft</strong>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div id="app"></div>
+  <div id="lightbox" class="lightbox" hidden></div>
+  <div id="gate" class="gate" hidden>
+    <div class="gate-card" id="gate-card">
+      <div id="gate-password-step">
+        <h2>Password</h2>
+        <p id="gate-password-text">Enter the password to add photos.</p>
+        <label class="gate-field">Password
+          <input id="gate-password" type="password" autocomplete="new-password" spellcheck="false">
+        </label>
+        <p id="gate-error" class="gate-error" hidden>Incorrect password.</p>
+        <div class="gate-actions">
+          <button type="button" id="gate-cancel">Cancel</button>
+          <button type="button" id="gate-continue">Continue</button>
+        </div>
+      </div>
+      <div id="gate-choose-step" hidden>
+        <h2>Choose pictures</h2>
+        <p>Password accepted. Choose the pictures to add.</p>
+        <div class="gate-actions">
+          <button type="button" id="gate-choose-cancel">Cancel</button>
+          <label class="add-photo file-hit">
+            Choose pictures
+            <input id="photo-pick" type="file" accept="image/*" multiple>
+          </label>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div id="catalogue-modal" class="cat-modal" hidden>
+    <div class="cat-card" role="dialog" aria-modal="true" aria-labelledby="cat-title">
+      <div class="cat-head">
+        <div>
+          <h2 id="cat-title">Download City Catalogue</h2>
+          <p class="cat-sub">Choose one or more cities (or a full state) to generate a live PDF or Excel catalogue with S3 site photos.</p>
+        </div>
+        <button type="button" class="cat-close" id="cat-close" aria-label="Close">&times;</button>
+      </div>
+      <div class="cat-tools">
+        <select id="cat-state-filter" aria-label="Filter by state"></select>
+        <input id="cat-search" type="search" placeholder="Search city or station..." autocomplete="off">
+        <div class="cat-quick">
+          <button type="button" id="cat-select-shown">Select shown</button>
+          <button type="button" id="cat-clear">Clear</button>
+        </div>
+      </div>
+      <div id="cat-list" class="cat-list"></div>
+      <p id="cat-error" class="gate-error" hidden></p>
+      <div class="cat-foot">
+        <span id="cat-summary" class="cat-summary">0 cities selected</span>
+        <div class="cat-actions">
+          <button type="button" id="cat-download-xlsx" class="cat-btn-secondary" disabled>Download Excel (.xlsx)</button>
+          <button type="button" id="cat-download-pdf" class="cat-btn-primary" disabled>Download PDF Catalogue</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <noscript><p class="noscript">This page needs JavaScript to browse the inventory.</p></noscript>
+  <script src="data/assets.js?v=8"></script>
+  <script src="app.js?v=23"></script>
+</body>
+</html>
