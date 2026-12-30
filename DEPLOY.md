@@ -15,7 +15,7 @@ Keep the original `photo-store` as a backup on your computer. From PowerShell in
 project folder, replace `FULL_PATH_TO_KEY` and `YOUR_CURRENT_EC2_HOST`:
 
 ```powershell
-tar -czf "$env:TEMP\pearl-railway.tar.gz" index.html styles.css app.js admin.html admin.css admin.js pearl-logo.png pearl-logo-light.png station-bg.jpg train-sprite.jpg train-sprite.png assets data server.py photo_storage.py inventory_storage.py catalogue_export.py requirements.txt deploy photo-store/index.json photo-store/files
+tar -czf "$env:TEMP\pearl-railway.tar.gz" index.html styles.css app.js admin.html admin.css admin.js pearl-logo.png pearl-logo-light.png station-bg.jpg train-sprite.jpg train-sprite.png assets data server.py photo_storage.py inventory_storage.py catalogue_export.py access_control.py requirements.txt deploy photo-store/index.json photo-store/files
 scp -i "FULL_PATH_TO_KEY" "$env:TEMP\pearl-railway.tar.gz" "ubuntu@YOUR_CURRENT_EC2_HOST:~/"
 ```
 
@@ -33,7 +33,7 @@ mkdir -p ~/pearl-railway-release
 tar -xzf ~/pearl-railway.tar.gz -C ~/pearl-railway-release
 cd ~/pearl-railway-release
 sudo install -d /opt/pearl-railway
-sudo cp -r index.html styles.css app.js admin.html admin.css admin.js *.png *.jpg assets data server.py photo_storage.py inventory_storage.py catalogue_export.py requirements.txt deploy /opt/pearl-railway/
+sudo cp -r index.html styles.css app.js admin.html admin.css admin.js *.png *.jpg assets data server.py photo_storage.py inventory_storage.py catalogue_export.py access_control.py requirements.txt deploy /opt/pearl-railway/
 sudo python3 -m venv /opt/pearl-railway/.venv
 sudo /opt/pearl-railway/.venv/bin/python -m pip install -r /opt/pearl-railway/requirements.txt
 ```
@@ -110,6 +110,26 @@ sudo certbot renew --dry-run
 Open the HTTPS site, verify the existing photo, then upload a test photo. Confirm it
 appears in another browser and under `photos/` in S3. Delete that test photo and
 confirm it disappears from the gallery and bucket.
+
+## Staff accounts
+
+Open `/admin` and sign in as `superadmin` with the `PHOTO_UPLOAD_PASSWORD` value. The
+super admin can create admins and users there and change their own password. The super
+admin changes admins' passwords and admins change users' passwords; neither admins nor
+users can change their own. Accounts,
+approval requests, and the catalogue download password are stored in `access.json` in
+the same bucket, with unapproved photos under `photos/pending/`.
+
+Visitors cannot download catalogues until an admin sets a password under
+**Download Password**. To recover a forgotten super admin password, set a new
+`PHOTO_UPLOAD_PASSWORD` in `/etc/pearl-railway.env` and restart the service.
+
+## Videos
+
+Admins set the maximum video size (1–500 MB, default 50 MB) on the **Photos & Videos**
+tab. On an existing server, raise `client_max_body_size` in
+`/etc/nginx/sites-available/pearl-railway` to `510m` and reload Nginx before using
+videos larger than 40 MB.
 
 ## Local tests (no AWS account required)
 

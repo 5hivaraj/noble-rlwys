@@ -1,4 +1,4 @@
-"""Serve the public inventory, admin console, catalogue exports, and private S3 photos."""
+"""Serve the public inventory, staff console, catalogue exports, and private S3 photos."""
 
 import argparse
 import hashlib
@@ -11,15 +11,17 @@ import uuid
 from collections import OrderedDict, deque
 from io import BytesIO
 from pathlib import Path, PurePosixPath
+from urllib.parse import urlsplit
 
-from flask import Flask, Response, jsonify, make_response, request, send_file, send_from_directory
+from flask import Flask, Response, g, jsonify, make_response, request, send_file, send_from_directory
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from PIL import Image, ImageOps
 from waitress import serve
 
+from access_control import MAX_VIDEO_MB, AccessStore, pending_key, is_admin, public_account, verify_password
 from catalogue_export import build_pdf_catalogue, build_xlsx_catalogue, catalogue_title_and_filename
 from inventory_storage import InventoryStore, ValidationError, resolve_catalogue_selection
-from photo_storage import ID_RE, S3_ERRORS, SCOPE_RE, PhotoStore, StorageError
+from photo_storage import ID_RE, S3_ERRORS, SCOPE_RE, VIDEO_TYPES, PhotoStore, StorageError, is_video, object_key
 
 ROOT = Path(__file__).resolve().parent
 SEED_INVENTORY = ROOT / "data" / "assets.json"
@@ -27,15 +29,19 @@ PORT = 8765
 MAX_EDGE = 1600
 MAX_PIXELS = 32_000_000
 MAX_UPLOAD = 40 * 1024 * 1024
+MB = 1024 * 1024
+VIDEO_CHUNK = 4 * MB
 MAX_FILE = 12 * 1024 * 1024
 MAX_FILES = 12
 SESSION_COOKIE = "pearl_admin"
 SESSION_MAX_AGE = 12 * 60 * 60
+DOWNLOAD_COOKIE = "pearl_download"
+DOWNLOAD_MAX_AGE = 4 * 60 * 60
 HTTP_OPTIONS = {
     "host": "127.0.0.1",
     "port": PORT,
     "threads": 4,
-    "max_request_body_size": MAX_UPLOAD,
+    "max_request_body_size": (MAX_VIDEO_MB + 1) * MB,
     # Nginx overwrites X-Forwarded-For and X-Forwarded-Proto from the real connection.
     "trusted_proxy": "127.0.0.1",
     "trusted_proxy_headers": {"x-forwarded-for", "x-forwarded-proto"},
@@ -51,7 +57,9 @@ LOG = logging.getLogger(__name__)
 
 
 def public_row(row):
+    extra = {"kind": "video", "size": row.get("size")} if is_video(row) else {}
     return {
+        **extra,
         "id": row["id"],
         "scope": row["scope"],
         "name": row["name"],
@@ -63,6 +71,18 @@ def public_row(row):
 def clean_name(name):
     base = str(name or "photo.jpg").replace("\\", "/").rsplit("/", 1)[-1].strip() or "photo.jpg"
     return base[:120]
+
+
+def video_ext(head):
+    """Identify a browser-playable video container from its first bytes."""
+    if head[:4] == b"\x1a\x45\xdf\xa3":
+        return "webm" if b"webm" in head[:64] else None
+    if head[4:8] == b"ftyp":
+        brand = head[8:12]
+        if brand in (b"heic", b"heix", b"mif1", b"msf1", b"avif", b"avis", b"M4A ", b"M4B "):
+            return None
+        return "mov" if brand == b"qt  " else "mp4"
+    return None
 
 
 def to_jpeg(raw):
@@ -88,14 +108,15 @@ def create_app(store, password=None, inventory_store=None):
     if not password.strip():
         raise ValueError("Set PHOTO_UPLOAD_PASSWORD before starting the website")
     expected_password = password.strip().encode("utf-8")
-    pw_fingerprint = hashlib.sha256(expected_password).hexdigest()[:16]
     signing_secret = hashlib.sha256(
         expected_password + b":" + os.environ.get("ADMIN_SESSION_SECRET", "pearl-railway-admin").encode("utf-8")
     ).hexdigest()
-    serializer = URLSafeTimedSerializer(signing_secret, salt="pearl-admin-session")
+    serializer = URLSafeTimedSerializer(signing_secret, salt="pearl-account-session")
+    download_serializer = URLSafeTimedSerializer(signing_secret, salt="pearl-download-access")
 
     if inventory_store is None and store is not None:
         inventory_store = InventoryStore(store.client, store.bucket, SEED_INVENTORY)
+    access = AccessStore(store, password, os.environ.get("SUPERADMIN_USERNAME", "superadmin"))
 
     app = Flask(__name__, static_folder=None)
     app.config.update(MAX_CONTENT_LENGTH=MAX_UPLOAD, MAX_FORM_PARTS=32)
@@ -108,17 +129,36 @@ def create_app(store, password=None, inventory_store=None):
     def is_https():
         return request.is_secure or request.headers.get("X-Forwarded-Proto", "").lower() == "https"
 
-    def has_admin_session():
-        token = request.cookies.get(SESSION_COOKIE)
+    def read_cookie(name, signer, max_age):
+        token = request.cookies.get(name)
         if not token:
-            return False
+            return None
         try:
-            data = serializer.loads(token, max_age=SESSION_MAX_AGE)
+            data = signer.loads(token, max_age=max_age)
         except (BadSignature, SignatureExpired):
-            return False
-        return isinstance(data, dict) and hmac.compare_digest(str(data.get("fp", "")), pw_fingerprint)
+            return None
+        return data if isinstance(data, dict) else None
 
-    def authorize(given):
+    def set_cookie(resp, name, value, max_age):
+        resp.set_cookie(name, value, max_age=max_age, httponly=True, samesite="Lax", secure=is_https(), path="/")
+        return resp
+
+    def current_account():
+        if "account" not in g:
+            g.account = None
+            data = read_cookie(SESSION_COOKIE, serializer, SESSION_MAX_AGE)
+            if data:
+                account = access.get_account(data.get("id"))
+                if account and account["active"] and account["sessionVersion"] == data.get("v"):
+                    g.account = account
+        return g.account
+
+    def session_response(account):
+        token = serializer.dumps({"id": account["id"], "v": account["sessionVersion"]})
+        resp = make_response(jsonify(ok=True, account=public_account(account)))
+        return set_cookie(resp, SESSION_COOKIE, token, SESSION_MAX_AGE)
+
+    def guarded_check(check, message):
         ip = request.remote_addr
         now = time.monotonic()
         with auth_lock:
@@ -126,21 +166,36 @@ def create_app(store, password=None, inventory_store=None):
             while recent and recent[0] <= now - 600:
                 recent.popleft()
             if len(recent) >= 30:
-                return error("Too many tries. Wait a few minutes.", 429)
-            if isinstance(given, str) and hmac.compare_digest(
-                given.strip().encode("utf-8", errors="surrogatepass"), expected_password
-            ):
-                return None
-            recent.append(now)
-            failures[ip] = recent
+                return None, error("Too many tries. Wait a few minutes.", 429)
+        result = check()
+        if result:
+            return result, None
+        with auth_lock:
+            failures.setdefault(ip, deque()).append(now)
             failures.move_to_end(ip)
             if len(failures) > 4096:
                 failures.popitem(last=False)
-        return error("Incorrect password.", 401)
+        return None, error(message, 401)
+
+    def require_account():
+        if not current_account():
+            return error("Sign-in required.", 401)
+        return None
 
     def require_admin():
-        if not has_admin_session():
+        account = current_account()
+        if not account:
             return error("Admin sign-in required.", 401)
+        if not is_admin(account):
+            return error("Only admins can do this.", 403)
+        return None
+
+    @app.before_request
+    def same_origin_only():
+        origin = request.headers.get("Origin")
+        if request.method not in ("GET", "HEAD", "OPTIONS") and origin:
+            if urlsplit(origin).netloc != request.host:
+                return error("Cross-site request blocked.", 403)
         return None
 
     def password_payload():
@@ -184,45 +239,136 @@ def create_app(store, password=None, inventory_store=None):
             return error("Inventory store is not configured.", 503)
         return jsonify(inventory_store.get_inventory())
 
-    @app.post("/api/auth")
-    def check_password():
-        payload = password_payload()
-        if not isinstance(payload, dict):
-            return error("The password could not be read.", 400)
-        return authorize(payload.get("password")) or jsonify(ok=True)
-
-    # --- Admin Session ---
+    # --- Accounts & Sessions ---
 
     @app.get("/api/admin/session")
     def admin_session():
-        return jsonify(authenticated=has_admin_session())
+        account = current_account()
+        return jsonify(authenticated=bool(account), account=public_account(account) if account else None)
 
     @app.post("/api/admin/login")
     def admin_login():
         payload = password_payload()
         if not isinstance(payload, dict):
             return error("The password could not be read.", 400)
-        denied = authorize(payload.get("password"))
-        if denied:
-            return denied
-        token = serializer.dumps({"fp": pw_fingerprint})
-        resp = make_response(jsonify(ok=True))
-        resp.set_cookie(
-            SESSION_COOKIE,
-            token,
-            max_age=SESSION_MAX_AGE,
-            httponly=True,
-            samesite="Lax",
-            secure=is_https(),
-            path="/",
+        account, denied = guarded_check(
+            lambda: access.authenticate(payload.get("username"), payload.get("password")),
+            "Incorrect username or password.",
         )
-        return resp
+        return denied or session_response(account)
 
     @app.post("/api/admin/logout")
     def admin_logout():
         resp = make_response(jsonify(ok=True))
         resp.delete_cookie(SESSION_COOKIE, path="/")
         return resp
+
+    @app.post("/api/account/password")
+    def change_password():
+        denied = require_account()
+        if denied:
+            return denied
+        payload = json_body(4096)
+        account = access.change_own_password(
+            current_account(), payload.get("currentPassword"), payload.get("newPassword")
+        )
+        return session_response(account)
+
+    @app.get("/api/admin/accounts")
+    def list_accounts():
+        denied = require_admin()
+        if denied:
+            return denied
+        return jsonify(accounts=[public_account(a) for a in access.list_accounts(current_account())])
+
+    @app.post("/api/admin/accounts")
+    def create_account():
+        denied = require_admin()
+        if denied:
+            return denied
+        account = access.create_account(current_account(), json_body(), inventory_store.get_inventory())
+        return jsonify(account=public_account(account)), 201
+
+    @app.patch("/api/admin/accounts/<account_id>")
+    def update_account(account_id):
+        denied = require_admin()
+        if denied:
+            return denied
+        account = access.update_account(current_account(), account_id, json_body(), inventory_store.get_inventory())
+        return jsonify(account=public_account(account))
+
+    @app.delete("/api/admin/accounts/<account_id>")
+    def delete_account(account_id):
+        denied = require_admin()
+        if denied:
+            return denied
+        access.delete_account(current_account(), account_id)
+        return jsonify(ok=True)
+
+    # --- Photo Approval Requests ---
+
+    def request_row(req, live_ids):
+        src = None
+        if req["action"] == "add" and req["status"] == "pending":
+            src = f"/api/requests/{req['id']}/image"
+        elif req["photoId"] in live_ids:
+            src = f"/api/photos/file/{req['photoId']}"
+        return {**req, "src": src}
+
+    def pending_response(rows):
+        live_ids = {p["id"] for p in store.list_photos()}
+        return jsonify(pending=True, photos=[], requests=[request_row(r, live_ids) for r in rows]), 202
+
+    @app.get("/api/requests")
+    def list_requests():
+        denied = require_account()
+        if denied:
+            return denied
+        account = current_account()
+        rows = access.list_requests(account)
+        live_ids = {p["id"] for p in store.list_photos()}
+        return jsonify(
+            account=public_account(account),
+            pendingCount=sum(r["status"] == "pending" for r in rows),
+            requests=[request_row(r, live_ids) for r in rows],
+        )
+
+    @app.get("/api/requests/<request_id>/image")
+    def request_image(request_id):
+        denied = require_account()
+        if denied:
+            return denied
+        account = current_account()
+        req = access.get_request(request_id)
+        raw = None
+        if req and req["action"] == "add" and req["status"] == "pending" and (
+            is_admin(account) or req["userId"] == account["id"]
+        ):
+            if is_video(req):
+                return stream_video(pending_key(req), req["size"], req["ext"])
+            raw = access.pending_image(req)
+        if raw is None:
+            return error("Photo not found.", 404)
+        return send_file(BytesIO(raw), mimetype="image/jpeg", conditional=False)
+
+    @app.post("/api/admin/requests/<request_id>/<decision>")
+    def decide_request(request_id, decision):
+        denied = require_admin()
+        if denied:
+            return denied
+        status = {"approve": "approved", "reject": "rejected"}.get(decision)
+        if not status:
+            return error("Not found.", 404)
+        payload = json_body(4096)
+        req = access.decide(current_account(), request_id, status, inventory_store.get_inventory(), payload.get("note"))
+        return jsonify(request=req)
+
+    @app.post("/api/requests/<request_id>/cancel")
+    def cancel_request(request_id):
+        denied = require_account()
+        if denied:
+            return denied
+        return jsonify(request=access.decide(current_account(), request_id, "cancelled", None))
 
     @app.get("/api/admin/previews")
     def admin_previews():
@@ -342,7 +488,7 @@ def create_app(store, password=None, inventory_store=None):
         inventory = inventory_store.delete_media(media_id, force=force)
         return jsonify(ok=True, inventory=inventory)
 
-    # --- S3 Photos API (supports public password gate AND admin session) ---
+    # --- S3 Photos API (admins apply directly; users submit for approval) ---
 
     @app.get("/api/photos")
     def list_photos():
@@ -350,15 +496,18 @@ def create_app(store, password=None, inventory_store=None):
 
     @app.post("/api/photos")
     def upload_photos():
-        if not has_admin_session():
-            denied = authorize(request.form.get("password"))
-            if denied:
-                return denied
+        denied = require_account()
+        if denied:
+            return denied
+        account = current_account()
         scope = request.form.get("scope", "")
         if not SCOPE_RE.fullmatch(scope):
             return error("That station or format is not valid.", 400)
         source_id = request.form.get("sourceId", "")
         source_id = source_id if ID_RE.fullmatch(source_id) else ""
+        if not is_admin(account):
+            source_id = ""
+            access.check_upload_scope(account, scope, inventory_store.get_inventory())
         items = [item for item in request.files.getlist("file") if item.filename][:MAX_FILES]
         if not items and not source_id:
             return error("Choose a picture.", 400)
@@ -379,19 +528,116 @@ def create_app(store, password=None, inventory_store=None):
                 "addedAt": int(time.time() * 1000),
                 "file": f"{photo_id}.jpg",
             }, jpeg))
+        if not is_admin(account):
+            if not prepared:
+                return error("That picture could not be saved. Use a JPG or PNG.", 400)
+            return pending_response(access.submit_uploads(account, prepared, inventory_store.get_inventory()))
         saved = store.add_photos(prepared, source_id)
         if not saved:
             return error("That picture could not be saved. Use a JPG or PNG.", 400)
         return jsonify(photos=[public_row(row) for row in saved])
 
+    @app.get("/api/video-limit")
+    def get_video_limit():
+        denied = require_account()
+        if denied:
+            return denied
+        return jsonify(limitMb=access.video_limit_mb(), maxMb=MAX_VIDEO_MB)
+
+    @app.put("/api/admin/video-limit")
+    def set_video_limit():
+        denied = require_admin()
+        if denied:
+            return denied
+        limit = access.set_video_limit_mb(json_body(4096).get("limitMb"))
+        return jsonify(limitMb=limit, maxMb=MAX_VIDEO_MB)
+
+    @app.post("/api/videos")
+    def upload_video():
+        denied = require_account()
+        if denied:
+            return denied
+        account = current_account()
+        limit_mb = access.video_limit_mb()
+        too_big = f"Videos must be {limit_mb} MB or smaller."
+        request.max_content_length = (limit_mb + 1) * MB
+        if (request.content_length or 0) > request.max_content_length:
+            return error(too_big, 413)
+        scope = request.form.get("scope", "")
+        if not SCOPE_RE.fullmatch(scope):
+            return error("That station or format is not valid.", 400)
+        if not is_admin(account):
+            access.check_upload_scope(account, scope, inventory_store.get_inventory())
+        item = request.files.get("file")
+        if not item or not item.filename:
+            return error("Choose a video.", 400)
+        stream = item.stream
+        size = stream.seek(0, os.SEEK_END)
+        stream.seek(0)
+        if size > limit_mb * MB:
+            return error(too_big, 413)
+        ext = video_ext(stream.read(64))
+        if not ext:
+            return error("That video could not be saved. Use an MP4, MOV, or WebM file.", 400)
+        video_id = uuid.uuid4().hex
+        prepared = [({
+            "id": video_id, "scope": scope, "name": clean_name(item.filename),
+            "addedAt": int(time.time() * 1000), "file": f"{video_id}.{ext}", "kind": "video", "size": size,
+        }, stream)]
+        if not is_admin(account):
+            return pending_response(access.submit_uploads(account, prepared, inventory_store.get_inventory()))
+        return jsonify(photos=[public_row(row) for row in store.add_photos(prepared, "")])
+
+    def stream_video(key, size, ext):
+        """Serve a video with byte ranges so browsers can seek."""
+        # Chrome plays H.264 QuickTime files more reliably when labelled as MP4.
+        mimetype = VIDEO_TYPES["mp4" if ext == "mov" else ext]
+        headers = {"Accept-Ranges": "bytes"}
+        status, byte_range = 200, None
+        wanted = request.range
+        if wanted and wanted.units == "bytes" and len(wanted.ranges) == 1:
+            span = wanted.range_for_length(size)
+            if span is None:
+                return Response(status=416, headers={"Content-Range": f"bytes */{size}"})
+            start, stop = span
+            stop = min(stop, start + VIDEO_CHUNK)
+            byte_range = f"bytes={start}-{stop - 1}"
+            headers["Content-Range"] = f"bytes {start}-{stop - 1}/{size}"
+            status = 206
+        obj = store.open_range(key, byte_range)
+        if obj is None:
+            return error("Video not found.", 404)
+        body = obj["Body"]
+        headers["Content-Length"] = str(obj["ContentLength"])
+        if request.method == "HEAD":
+            body.close()
+            return Response(status=status, mimetype=mimetype, headers=headers)
+
+        def chunks():
+            try:
+                yield from body.iter_chunks(256 * 1024)
+            finally:
+                body.close()
+
+        resp = Response(chunks(), status=status, mimetype=mimetype, headers=headers)
+        resp.call_on_close(body.close)
+        return resp
+
     @app.patch("/api/admin/photos/<photo_id>")
     def admin_update_photo(photo_id):
-        denied = require_admin()
+        denied = require_account()
         if denied:
             return denied
         if not ID_RE.fullmatch(photo_id):
             return error("Photo not found.", 404)
         payload = json_body()
+        if not is_admin(current_account()):
+            return pending_response([access.submit_change(
+                current_account(), "edit", photo_id, inventory_store.get_inventory(),
+                scope=payload.get("scope"), name=payload.get("name"),
+            )])
+        if "scope" in payload and not isinstance(payload["scope"], str):
+            return error("Invalid photo scope.", 400)
         try:
             updated = store.update_photo(
                 photo_id,
@@ -408,27 +654,75 @@ def create_app(store, password=None, inventory_store=None):
     def delete_photo(photo_id):
         if not ID_RE.fullmatch(photo_id):
             return error("Photo not found.", 404)
-        if not has_admin_session():
-            payload = password_payload()
-            if not isinstance(payload, dict):
-                return error("The password could not be read.", 400)
-            denied = authorize(payload.get("password"))
-            if denied:
-                return denied
+        denied = require_account()
+        if denied:
+            return denied
+        if not is_admin(current_account()):
+            return pending_response([access.submit_change(
+                current_account(), "delete", photo_id, inventory_store.get_inventory()
+            )])
         if not store.delete_photo(photo_id):
             return error("That photo is already gone.", 404)
         return jsonify(ok=True)
 
     @app.get("/api/photos/file/<photo_id>")
     def get_photo(photo_id):
-        raw = store.get_photo(photo_id) if ID_RE.fullmatch(photo_id) else None
+        row = store.find_photo(photo_id) if ID_RE.fullmatch(photo_id) else None
+        if row and is_video(row):
+            return stream_video(object_key(row), row["size"], row["file"].rsplit(".", 1)[-1])
+        raw = store.get_photo(photo_id) if row else None
         if raw is None:
             return error("Photo not found.", 404)
         return send_file(BytesIO(raw), mimetype="image/jpeg", conditional=False)
 
     # --- Catalogue Downloads (PDF & Excel) ---
 
+    def download_unlocked():
+        if is_admin(current_account()):
+            return True
+        data = read_cookie(DOWNLOAD_COOKIE, download_serializer, DOWNLOAD_MAX_AGE)
+        settings = access.download_settings() if data else None
+        return bool(settings) and data.get("v") == settings["version"]
+
+    def download_status():
+        settings = access.download_settings() or {}
+        return jsonify(configured=bool(settings), updatedBy=settings.get("updatedBy"),
+                       updatedAt=settings.get("updatedAt"))
+
+    @app.get("/api/catalogue/access")
+    def catalogue_access():
+        return jsonify(unlocked=download_unlocked(), configured=bool(access.download_settings()))
+
+    @app.post("/api/catalogue/unlock")
+    def catalogue_unlock():
+        payload = password_payload()
+        if not isinstance(payload, dict):
+            return error("The password could not be read.", 400)
+        settings = access.download_settings()
+        if not settings:
+            return error("Downloads are not available yet. Please contact an admin.", 403)
+        _, denied = guarded_check(
+            lambda: verify_password(settings["passwordHash"], payload.get("password")), "Incorrect password."
+        )
+        if denied:
+            return denied
+        token = download_serializer.dumps({"v": settings["version"]})
+        return set_cookie(make_response(jsonify(ok=True)), DOWNLOAD_COOKIE, token, DOWNLOAD_MAX_AGE)
+
+    @app.route("/api/admin/download-password", methods=["GET", "PUT", "DELETE"])
+    def admin_download_password():
+        denied = require_admin()
+        if denied:
+            return denied
+        if request.method == "PUT":
+            access.set_download_password(current_account(), json_body(4096).get("password"))
+        elif request.method == "DELETE":
+            access.clear_download_password()
+        return download_status()
+
     def _parse_catalogue_selection():
+        if not download_unlocked():
+            raise ValidationError("Enter the download password to get this catalogue.", 401)
         if inventory_store is None:
             raise StorageError("Inventory store is not configured.")
         inventory = inventory_store.get_inventory()

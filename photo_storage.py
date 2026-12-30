@@ -16,6 +16,16 @@ ID_RE = re.compile(r"[A-Za-z0-9-]{8,80}")
 INDEX_KEY = "index.json"
 STATE = "_storageState"
 S3_ERRORS = (BotoCoreError, ClientError)
+VIDEO_TYPES = {"mp4": "video/mp4", "mov": "video/quicktime", "webm": "video/webm"}
+MEDIA_EXTS = ("jpg", *VIDEO_TYPES)
+
+
+def is_video(row):
+    return row.get("kind") == "video"
+
+
+def media_type(row):
+    return VIDEO_TYPES.get(row["file"].rsplit(".", 1)[-1], "image/jpeg")
 
 
 class StorageError(RuntimeError):
@@ -40,7 +50,8 @@ def decode_index(raw):
             or not SCOPE_RE.fullmatch(row["scope"])
             or not isinstance(row.get("name"), str)
             or type(row.get("addedAt")) is not int
-            or row.get("file") != f"{photo_id}.jpg"
+            or row.get("file") not in {f"{photo_id}.{ext}" for ext in MEDIA_EXTS}
+            or (row.get("file") != f"{photo_id}.jpg") != is_video(row)
             or row.get(STATE) not in (None, "uploading", "deleting")
         ):
             raise StorageError("Invalid or duplicate row in the photo index")
@@ -120,6 +131,33 @@ class PhotoStore:
             rows = snapshot[1]
         return [row for row in rows if not row.get(STATE)]
 
+    def find_photo(self, photo_id):
+        return next((row for row in self.list_photos() if row["id"] == photo_id), None)
+
+    def open_range(self, key, byte_range=None):
+        """Open an object (or part of it) for streaming. Returns None if it is missing."""
+        try:
+            return self.client.get_object(
+                Bucket=self.bucket, Key=key, **({"Range": byte_range} if byte_range else {})
+            )
+        except ClientError as exc:
+            if is_missing(exc):
+                return None
+            raise
+
+    def store_object(self, key, body, content_type):
+        """`body` is bytes, a file object, or ("copy", source_key)."""
+        if isinstance(body, tuple):
+            self.client.copy_object(
+                Bucket=self.bucket, Key=key, CopySource={"Bucket": self.bucket, "Key": body[1]}
+            )
+        elif isinstance(body, bytes):
+            self.client.put_object(Bucket=self.bucket, Key=key, Body=body, ContentType=content_type)
+        else:
+            # A single PUT streams from disk and needs only the s3:PutObject permission.
+            body.seek(0)
+            self.client.put_object(Bucket=self.bucket, Key=key, Body=body, ContentType=content_type)
+
     def get_photo(self, photo_id):
         row = next((row for row in self.list_photos() if row["id"] == photo_id), None)
         if row is None:
@@ -148,9 +186,7 @@ class PhotoStore:
             pending = rows + [{**row, STATE: "uploading"} for row in new_rows]
             etag = self.write_index(pending, etag)
             for row, (_, raw) in zip(new_rows, prepared):
-                self.client.put_object(
-                    Bucket=self.bucket, Key=object_key(row), Body=raw, ContentType="image/jpeg"
-                )
+                self.store_object(object_key(row), raw, media_type(row))
             self.write_index(rows + new_rows, etag)
             return new_rows
 

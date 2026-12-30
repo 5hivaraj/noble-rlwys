@@ -6,6 +6,17 @@ let photos = [];
 let previews = ["assets/previews/default.svg"];
 let activeTab = "cities";
 let toastTimer = 0;
+let me = null;
+let fullInventory = null;
+let requests = [];
+let accounts = [];
+let downloadSettings = { configured: false };
+let seenDecisions = 0;
+let videoLimitMb = 50;
+const assigned = new Set();
+const ROLE_LABELS = { superadmin: "Super Admin", admin: "Admin", user: "User" };
+const ACTION_LABELS = { add: "Add photo", edit: "Edit photo", delete: "Remove photo" };
+const baseTitle = document.title;
 
 function esc(value) {
   return String(value ?? "")
@@ -44,31 +55,106 @@ async function api(url, options = {}) {
 }
 
 function showLogin(errorText = "") {
+  me = null;
+  requests = [];
+  accounts = [];
+  document.title = baseTitle;
+  closeAllModals();
+  document.getElementById("role-badge").textContent = "Staff Console";
   document.getElementById("dashboard-view").hidden = true;
-  document.getElementById("btn-logout").hidden = true;
+  ["btn-logout", "btn-bell", "btn-account", "account-label"].forEach((id) => { document.getElementById(id).hidden = true; });
   document.getElementById("login-view").hidden = false;
   const err = document.getElementById("login-error");
   err.textContent = errorText;
   err.hidden = !errorText;
   const pw = document.getElementById("login-password");
   pw.value = "";
-  pw.focus();
+  const user = document.getElementById("login-username");
+  (user.value ? pw : user).focus();
 }
 
-function showDashboard() {
+function isAdmin() {
+  return Boolean(me) && me.role !== "user";
+}
+
+async function showDashboard(account) {
+  me = account;
+  const admin = isAdmin();
+  const text = (id, value) => { document.getElementById(id).textContent = value; };
   document.getElementById("login-view").hidden = true;
   document.getElementById("dashboard-view").hidden = false;
-  document.getElementById("btn-logout").hidden = false;
+  ["btn-logout", "btn-bell"].forEach((id) => { document.getElementById(id).hidden = false; });
+  const owner = me.role === "superadmin";
+  document.getElementById("btn-account").hidden = !owner;
+  document.getElementById("account-label").hidden = owner;
+  text("account-label", me.name);
+  document.querySelectorAll("[data-admin-only]").forEach((el) => { el.hidden = !admin; });
+  text("role-badge", ROLE_LABELS[me.role]);
+  text("btn-account", `${me.name} · Password`);
+  text("requests-tab-label", admin ? "Approvals" : "My Requests");
+  text("requests-title", admin ? "Pending Approvals" : "Waiting for Approval");
+  text("requests-help", admin
+    ? "Photo and video changes from users stay hidden until an admin approves them."
+    : "Your changes go live after an admin approves them.");
+  text("upload-help", admin
+    ? "Photos and videos go live on the website as soon as they are uploaded."
+    : "Choose one of your assigned stations. An admin reviews each photo or video before it goes live.");
+  text("library-help", admin
+    ? "Browse, reassign, rename, or permanently delete uploaded photos and videos."
+    : "Live photos and videos at your assigned stations. Edits and removals need admin approval.");
+  text("btn-upload-s3", uploadLabel());
+  text("team-help", me.role === "superadmin"
+    ? "Create admins and users, change their passwords, and choose which stations each user can work on."
+    : "Create users, change their passwords, and choose which stations each user can work on. Ask the super admin to change your own password.");
+  text("btn-notice", admin ? "Review now" : "View");
+  seenDecisions = Number(localStorage.getItem(`seen-${me.id}`) || 0);
+  document.getElementById("notice-banner").hidden = true;
+  selectTab(admin ? "cities" : "photos");
+  await loadAllData();
+}
+
+function uploadLabel() {
+  return isAdmin() ? "Upload" : "Send for Approval";
+}
+
+function canAccess(stateId, locId) {
+  return isAdmin() || me.assignments.includes(stateId) || me.assignments.includes(`${stateId}/${locId}`);
+}
+
+function setPhotos(list) {
+  photos = (list || []).filter((p) => canAccess(...p.scope.split(":")[1].split("/")));
+}
+
+function applyInventory() {
+  if (isAdmin()) {
+    inventory = fullInventory;
+    return;
+  }
+  const states = fullInventory.states
+    .map((st) => ({ ...st, locations: st.locations.filter((l) => canAccess(st.id, l.id)) }))
+    .filter((st) => st.locations.length);
+  inventory = { ...fullInventory, states };
 }
 
 async function loadAllData() {
-  const [inv, photoPayload, prevPayload] = await Promise.all([
+  const admin = isAdmin();
+  const [inv, photoPayload, reqPayload, prevPayload, teamPayload, dlPayload, limitPayload] = await Promise.all([
     api("/api/inventory"),
     api("/api/photos"),
-    api("/api/admin/previews").catch(() => ({ previews: ["assets/previews/default.svg"] })),
+    api("/api/requests"),
+    admin ? api("/api/admin/previews").catch(() => ({ previews: [] })) : { previews: [] },
+    admin ? api("/api/admin/accounts") : { accounts: [] },
+    admin ? api("/api/admin/download-password") : { configured: false },
+    api("/api/video-limit"),
   ]);
-  inventory = inv;
-  photos = photoPayload.photos || [];
+  setVideoLimit(limitPayload);
+  me = reqPayload.account;
+  fullInventory = inv;
+  applyInventory();
+  setPhotos(photoPayload.photos);
+  requests = reqPayload.requests;
+  accounts = teamPayload.accounts;
+  downloadSettings = dlPayload;
   if (prevPayload.previews && prevPayload.previews.length) previews = prevPayload.previews;
   renderAll();
 }
@@ -89,10 +175,15 @@ function photoCountForLocation(stateId, locId) {
 
 function renderAll() {
   renderKpis();
-  populateStateFilters();
-  renderCitiesTable();
-  renderStatesTable();
-  renderMediaTable();
+  renderRequests();
+  if (isAdmin()) {
+    populateStateFilters();
+    renderCitiesTable();
+    renderStatesTable();
+    renderMediaTable();
+    renderTeam();
+    renderDownloadSettings();
+  }
   populateUploadSelectors();
   populatePhotoFilters();
   renderPhotosGrid();
@@ -100,13 +191,20 @@ function renderAll() {
 
 function renderKpis() {
   const t = inventory.totals;
-  const cards = [
+  const countStatus = (status) => intFmt.format(requests.filter((r) => r.status === status).length);
+  const cards = !isAdmin() ? [
+    ["Assigned Stations", intFmt.format(inventory.states.reduce((n, st) => n + st.locations.length, 0))],
+    ["Live Media", intFmt.format(photos.length)],
+    ["Pending", countStatus("pending")],
+    ["Approved", countStatus("approved")],
+    ["Rejected", countStatus("rejected")],
+  ] : [
     ["States", intFmt.format(t.states)],
     ["Cities / Stations", intFmt.format(t.locations)],
     ["Media Types", intFmt.format(inventory.media.length)],
     ["Total Faces", intFmt.format(t.faces)],
     ["Total Area", `${areaFmt.format(t.area)} sq ft`],
-    ["S3 Photos", intFmt.format(photos.length)],
+    ["Photos & Videos", intFmt.format(photos.length)],
   ];
   document.getElementById("kpi-strip").innerHTML = cards
     .map(([label, val]) => `<div class="kpi-card"><span>${esc(label)}</span><strong>${esc(val)}</strong></div>`)
@@ -251,7 +349,7 @@ function populateUploadSelectors() {
 function populatePhotoFilters() {
   const stSel = document.getElementById("filter-photo-state");
   const prev = stSel.value;
-  stSel.innerHTML = `<option value="">All States</option><option value="__orphan__">Unlinked / Orphan Photos</option>` + inventory.states
+  stSel.innerHTML = `<option value="">All States</option>${isAdmin() ? '<option value="__orphan__">Unlinked / Orphan Photos</option>' : ""}` + inventory.states
     .map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`)
     .join("");
   if ([...stSel.options].some((o) => o.value === prev)) stSel.value = prev;
@@ -265,7 +363,7 @@ function describePhotoScope(scope) {
   const stateId = segs[0] || "";
   const locId = segs[1] || "";
   const mediaId = segs[2] || "";
-  const st = stateById(stateId);
+  const st = ((isAdmin() ? inventory : fullInventory)?.states || []).find((x) => x.id === stateId);
   const loc = st ? st.locations.find((l) => l.id === locId) : null;
   const media = mediaId ? mediaById(mediaId) : null;
   const orphan = !st || !loc || (kind === "place" && !media);
@@ -293,7 +391,7 @@ function renderPhotosGrid() {
     })
     .sort((a, b) => (b.photo.addedAt || 0) - (a.photo.addedAt || 0));
 
-  document.getElementById("photo-count-label").textContent = `${list.length} of ${photos.length} photo(s)`;
+  document.getElementById("photo-count-label").textContent = `${list.length} of ${photos.length} file(s)`;
   const grid = document.getElementById("photos-grid");
   if (!list.length) {
     grid.innerHTML = `<p class="muted" style="grid-column:1/-1;text-align:center;padding:2rem 0">No photos match this filter.</p>`;
@@ -302,18 +400,18 @@ function renderPhotosGrid() {
   grid.innerHTML = list
     .map(({ photo, info }) => {
       const dateStr = photo.addedAt ? new Date(photo.addedAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "";
+      const waiting = !isAdmin() && requests.some((r) => r.status === "pending" && r.photoId === photo.id);
       return `
         <article class="photo-card">
-          <a href="${esc(photo.src)}" target="_blank" rel="noopener">
-            <img src="${esc(photo.src)}" alt="${esc(photo.name)}" loading="lazy">
-          </a>
+          ${mediaPreview(photo)}
           <div class="photo-card-body">
             <span class="photo-scope-tag${info.orphan ? " is-orphan" : ""}">${esc(info.label)}</span>
             <div class="photo-card-title">${esc(photo.name)}</div>
             <div class="photo-card-meta">Added ${esc(dateStr)}</div>
             <div class="photo-card-actions">
+              ${waiting ? '<span class="status-pill status-pending">Waiting for approval</span>' : `
               <button type="button" class="btn btn-outline btn-sm" data-edit-photo="${esc(photo.id)}">Move / Rename</button>
-              <button type="button" class="btn btn-danger btn-sm" data-delete-photo="${esc(photo.id)}" data-photo-name="${esc(photo.name)}">Delete</button>
+              <button type="button" class="btn btn-danger btn-sm" data-delete-photo="${esc(photo.id)}" data-photo-name="${esc(photo.name)}">${isAdmin() ? "Delete" : "Remove"}</button>`}
             </div>
           </div>
         </article>`;
@@ -325,6 +423,12 @@ function renderPhotosGrid() {
 
 function closeAllModals() {
   document.querySelectorAll(".modal-backdrop").forEach((m) => { m.hidden = true; });
+  const vid = document.getElementById("edit-photo-video");
+  if (vid.hasAttribute("src")) {
+    vid.pause();
+    vid.removeAttribute("src");
+    vid.load();
+  }
 }
 
 function openAddCityModal() {
@@ -399,7 +503,13 @@ function openEditPhotoModal(photoId) {
   if (!photo) return;
   const info = describePhotoScope(photo.scope);
   document.getElementById("edit-photo-id").value = photo.id;
-  document.getElementById("edit-photo-img").src = photo.src;
+  const isVid = photo.kind === "video";
+  const img = document.getElementById("edit-photo-img");
+  const vid = document.getElementById("edit-photo-video");
+  img.hidden = isVid;
+  vid.hidden = !isVid;
+  if (isVid) vid.src = photo.src;
+  else img.src = photo.src;
   document.getElementById("edit-photo-name").value = photo.name;
 
   const stSel = document.getElementById("edit-photo-state");
@@ -428,14 +538,17 @@ document.getElementById("login-form").addEventListener("submit", async (e) => {
   err.hidden = true;
   btn.disabled = true;
   try {
-    await api("/api/admin/login", {
+    const res = await api("/api/admin/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password: document.getElementById("login-password").value }),
+      body: JSON.stringify({
+        username: document.getElementById("login-username").value,
+        password: document.getElementById("login-password").value,
+      }),
     });
-    showDashboard();
-    await loadAllData();
-    showToast("Signed in to Admin Console.");
+    document.getElementById("login-password").value = "";
+    await showDashboard(res.account);
+    showToast(`Signed in as ${res.account.name}.`);
   } catch (ex) {
     err.textContent = ex.message;
     err.hidden = false;
@@ -449,18 +562,21 @@ document.getElementById("btn-logout").addEventListener("click", async () => {
   showLogin();
 });
 
-document.querySelectorAll(".tab-btn").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    activeTab = btn.dataset.tab;
-    document.querySelectorAll(".tab-btn").forEach((b) => {
-      const on = b.dataset.tab === activeTab;
-      b.classList.toggle("is-active", on);
-      b.setAttribute("aria-selected", on ? "true" : "false");
-    });
-    document.querySelectorAll(".tab-panel").forEach((panel) => {
-      panel.hidden = panel.id !== `tab-${activeTab}`;
-    });
+function selectTab(tab) {
+  activeTab = tab;
+  document.querySelectorAll(".tab-btn").forEach((b) => {
+    const on = b.dataset.tab === activeTab;
+    b.classList.toggle("is-active", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
   });
+  document.querySelectorAll(".tab-panel").forEach((panel) => {
+    panel.hidden = panel.id !== `tab-${activeTab}`;
+  });
+  if (inventory && me) renderNotice();
+}
+
+document.querySelectorAll(".tab-btn").forEach((btn) => {
+  btn.addEventListener("click", () => selectTab(btn.dataset.tab));
 });
 
 document.getElementById("filter-city-state").addEventListener("change", renderCitiesTable);
@@ -603,7 +719,7 @@ document.getElementById("upload-photo-form").addEventListener("submit", async (e
   const mediaId = document.getElementById("up-media").value;
   const fileInput = document.getElementById("up-files");
   if (!stateId || !cityId) {
-    showToast("Create or select a state and city first.", true);
+    showToast(isAdmin() ? "Create or select a state and city first." : "No stations are assigned to you yet.", true);
     return;
   }
   if (!fileInput.files.length) {
@@ -611,26 +727,101 @@ document.getElementById("upload-photo-form").addEventListener("submit", async (e
     return;
   }
   const scope = mediaId ? `place:${stateId}/${cityId}/${mediaId}` : `station:${stateId}/${cityId}`;
-  const formData = new FormData();
-  formData.append("scope", scope);
-  [...fileInput.files].forEach((f) => formData.append("file", f));
 
   const btn = document.getElementById("btn-upload-s3");
   btn.disabled = true;
   btn.textContent = "Uploading...";
   try {
-    const res = await api("/api/photos", { method: "POST", body: formData });
-    fileInput.value = "";
-    const fresh = await api("/api/photos");
-    photos = fresh.photos || [];
-    renderAll();
-    showToast(`Uploaded ${res.photos.length} photo(s) to S3.`);
+    const res = await uploadMedia(scope, [...fileInput.files]);
+    if (res.expired) {
+      showLogin("Your session expired. Please sign in again.");
+      return;
+    }
+    if (res.count) {
+      fileInput.value = "";
+      if (res.pending) await refreshRequests();
+      else {
+        setPhotos((await api("/api/photos")).photos);
+        renderAll();
+      }
+    }
+    const done = res.count ? (res.pending ? `Sent ${plural(res.count, "file")} for approval.` : `Uploaded ${plural(res.count, "file")}.`) : "";
+    showToast([done, ...res.errors].filter(Boolean).join(" "), res.errors.length > 0);
   } catch (ex) {
     showToast(ex.message, true);
   } finally {
     btn.disabled = false;
-    btn.textContent = "Upload to S3";
+    btn.textContent = uploadLabel();
   }
+});
+
+function isVideoFile(file) {
+  return file.type.startsWith("video/") || /\.(mp4|m4v|mov|webm)$/i.test(file.name);
+}
+
+// Videos go up one per request; photos keep going up together.
+async function uploadMedia(scope, files) {
+  const videos = files.filter(isVideoFile);
+  const images = files.filter((file) => !isVideoFile(file));
+  const result = { count: 0, pending: false, errors: [], expired: false };
+  const post = async (url, batch) => {
+    const body = new FormData();
+    body.append("scope", scope);
+    batch.forEach((file) => body.append("file", file));
+    const response = await fetch(url, { method: "POST", body });
+    const payload = await response.json().catch(() => ({}));
+    if (response.status === 401) {
+      result.expired = true;
+      return;
+    }
+    if (!response.ok) {
+      result.errors.push(payload.error || (response.status === 413 ? "That upload is too large." : "That file could not be saved."));
+      return;
+    }
+    result.pending = Boolean(payload.pending);
+    result.count += (payload.pending ? payload.requests : payload.photos).length;
+  };
+  if (videos.length) {
+    const response = await fetch("/api/video-limit", { cache: "no-store" });
+    if (response.status === 401) return { ...result, expired: true };
+    if (!response.ok) throw new Error("Could not check the video size limit.");
+    const { limitMb } = await response.json();
+    for (const file of videos) {
+      if (file.size > limitMb * 1024 * 1024) {
+        result.errors.push(`"${file.name}" is larger than the ${limitMb} MB video limit.`);
+      } else {
+        await post("/api/videos", [file]);
+        if (result.expired) return result;
+      }
+    }
+  }
+  if (images.length) await post("/api/photos", images);
+  return result;
+}
+
+function setVideoLimit({ limitMb, maxMb }) {
+  videoLimitMb = limitMb;
+  document.getElementById("video-limit").value = limitMb;
+  document.getElementById("video-limit").max = maxMb;
+  document.getElementById("up-files-label").textContent = `Files (videos up to ${limitMb} MB)`;
+}
+
+function mediaPreview(item) {
+  if (item.kind === "video") return `<video src="${esc(item.src)}#t=0.1" controls preload="metadata" playsinline></video>`;
+  return `<a href="${esc(item.src)}" target="_blank" rel="noopener"><img src="${esc(item.src)}" alt="${esc(item.name)}" loading="lazy"></a>`;
+}
+
+function actionLabel(r) {
+  return r.kind === "video" ? ACTION_LABELS[r.action].replace("photo", "video") : ACTION_LABELS[r.action];
+}
+
+document.getElementById("video-limit-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const value = document.getElementById("video-limit").value;
+  act(e.submitter, async () => {
+    setVideoLimit(await send("/api/admin/video-limit", "PUT", { limitMb: value }));
+    showToast(`Video limit set to ${videoLimitMb} MB.`);
+  });
 });
 
 // Edit / Move S3 Photo
@@ -647,16 +838,20 @@ document.getElementById("photo-edit-form").addEventListener("submit", async (e) 
   }
   const scope = mediaId ? `place:${stateId}/${cityId}/${mediaId}` : `station:${stateId}/${cityId}`;
   try {
-    await api(`/api/admin/photos/${encodeURIComponent(photoId)}`, {
+    const res = await api(`/api/admin/photos/${encodeURIComponent(photoId)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ scope, name }),
     });
-    const fresh = await api("/api/photos");
-    photos = fresh.photos || [];
     closeAllModals();
-    renderAll();
-    showToast("Photo updated.");
+    if (res.pending) {
+      await refreshRequests();
+      showToast("Change sent for approval.");
+    } else {
+      setPhotos((await api("/api/photos")).photos);
+      renderAll();
+      showToast("Photo updated.");
+    }
   } catch (ex) {
     showToast(ex.message, true);
   }
@@ -784,12 +979,18 @@ document.addEventListener("click", async (e) => {
   }
   const delPhoto = e.target.closest("[data-delete-photo]");
   if (delPhoto) {
-    if (!confirm(`Permanently delete "${delPhoto.dataset.photoName}" from S3?`)) return;
+    const label = delPhoto.dataset.photoName;
+    if (!confirm(isAdmin() ? `Permanently delete "${label}"?` : `Ask an admin to remove "${label}"?`)) return;
     try {
-      await api(`/api/photos/${encodeURIComponent(delPhoto.dataset.deletePhoto)}`, { method: "DELETE" });
-      photos = photos.filter((p) => p.id !== delPhoto.dataset.deletePhoto);
-      renderAll();
-      showToast("Deleted photo from S3.");
+      const res = await api(`/api/photos/${encodeURIComponent(delPhoto.dataset.deletePhoto)}`, { method: "DELETE" });
+      if (res.pending) {
+        await refreshRequests();
+        showToast("Removal sent for approval.");
+      } else {
+        photos = photos.filter((p) => p.id !== delPhoto.dataset.deletePhoto);
+        renderAll();
+        showToast("Deleted photo.");
+      }
     } catch (ex) {
       showToast(ex.message, true);
     }
@@ -800,16 +1001,400 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") closeAllModals();
 });
 
+// --- Approvals & Notifications ---
+
+function send(url, method, body) {
+  return api(url, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+function when(ms) {
+  return ms ? new Date(ms).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "";
+}
+
+function plural(n, word) {
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
+}
+
+function statusPill(status) {
+  return `<span class="status-pill status-${esc(status)}">${esc(status[0].toUpperCase() + status.slice(1))}</span>`;
+}
+
+function renderNotice() {
+  const admin = isAdmin();
+  const pending = requests.filter((r) => r.status === "pending").length;
+  if (!admin && activeTab === "requests") {
+    const latest = Math.max(0, ...requests.map((r) => r.reviewedAt || 0));
+    if (latest > seenDecisions) {
+      seenDecisions = latest;
+      localStorage.setItem(`seen-${me.id}`, String(latest));
+    }
+  }
+  const unseen = admin ? pending : requests.filter((r) => r.reviewedAt > seenDecisions && r.status !== "cancelled").length;
+  for (const [id, n] of [["bell-count", unseen], ["requests-count", pending]]) {
+    const el = document.getElementById(id);
+    el.textContent = n;
+    el.hidden = !n;
+  }
+  document.getElementById("btn-bell").setAttribute("aria-label", `Notifications: ${unseen} new`);
+  document.title = unseen ? `(${unseen}) ${baseTitle}` : baseTitle;
+  document.getElementById("notice-banner").hidden = !unseen || activeTab === "requests";
+  document.getElementById("notice-text").textContent = admin
+    ? `${plural(unseen, "change")} waiting for your approval.`
+    : `An admin reviewed ${plural(unseen, "request")} you sent.`;
+}
+
+function requestChange(r) {
+  if (r.action !== "edit") return "";
+  const lines = [];
+  if (r.before.name !== r.name) lines.push(`Was named: ${r.before.name}`);
+  if (r.before.scope !== r.scope) lines.push(`Moved from: ${describePhotoScope(r.before.scope).label}`);
+  return lines.map((line) => `<div class="photo-card-meta">${esc(line)}</div>`).join("");
+}
+
+function renderRequests() {
+  const admin = isAdmin();
+  const pending = requests.filter((r) => r.status === "pending");
+  const grid = document.getElementById("pending-grid");
+  grid.innerHTML = pending.length ? pending.map((r) => `
+    <article class="photo-card">
+      ${r.src ? mediaPreview(r) : '<div class="no-image">File no longer available</div>'}
+      <div class="photo-card-body">
+        <span class="status-pill action-${esc(r.action)}">${actionLabel(r)}</span>
+        <span class="photo-scope-tag">${esc(describePhotoScope(r.scope).label)}</span>
+        <div class="photo-card-title">${esc(r.name)}</div>
+        ${requestChange(r)}
+        <div class="photo-card-meta">${admin ? `${esc(r.userName)} · ` : ""}${esc(when(r.createdAt))}${r.size ? ` · ${(r.size / 1048576).toFixed(1)} MB` : ""}</div>
+        <div class="photo-card-actions">
+          ${admin ? `
+            <button type="button" class="btn btn-primary btn-sm" data-approve="${esc(r.id)}">Approve</button>
+            <button type="button" class="btn btn-danger btn-sm" data-reject="${esc(r.id)}">Reject</button>`
+          : `<button type="button" class="btn btn-outline btn-sm" data-cancel-request="${esc(r.id)}">Cancel Request</button>`}
+        </div>
+      </div>
+    </article>`).join("")
+    : `<p class="muted grid-empty">${admin ? "Nothing is waiting for approval." : "You have no pending requests."}</p>`;
+
+  const done = requests.filter((r) => r.status !== "pending").sort((a, b) => b.reviewedAt - a.reviewedAt);
+  document.getElementById("history-tbody").innerHTML = done.length ? done.map((r) => `
+    <tr>
+      <td>${actionLabel(r)}</td>
+      <td>${esc(r.name)}</td>
+      <td>${esc(describePhotoScope(r.scope).label)}</td>
+      <td>${esc(r.userName)}</td>
+      <td>${statusPill(r.status)}${r.note ? `<div class="photo-card-meta">${esc(r.note)}</div>` : ""}</td>
+      <td>${esc(r.reviewedBy)}<div class="photo-card-meta">${esc(when(r.reviewedAt))}</div></td>
+    </tr>`).join("") : '<tr><td colspan="6" class="empty-cell">No reviewed requests yet.</td></tr>';
+  renderNotice();
+}
+
+async function refreshRequests(announce = false) {
+  const who = me;
+  const payload = await api("/api/requests");
+  if (!me || me.id !== who.id) return;
+  const before = new Map(requests.map((r) => [r.id, r.status]));
+  const moved = JSON.stringify(payload.account.assignments) !== JSON.stringify(me.assignments);
+  const changed = payload.requests.some((r) => before.get(r.id) !== r.status);
+  me = payload.account;
+  if (!changed && !moved) return;
+  requests = payload.requests;
+  if (announce) {
+    const fresh = requests.filter((r) => (isAdmin() ? r.status === "pending" && !before.has(r.id)
+      : before.get(r.id) === "pending" && (r.status === "approved" || r.status === "rejected")));
+    if (fresh.length) {
+      showToast(isAdmin()
+        ? `${plural(fresh.length, "new request")} from ${fresh[0].userName}.`
+        : `Your request was ${fresh[0].status}: ${fresh[0].name}`);
+    }
+  }
+  if (moved) applyInventory();
+  setPhotos((await api("/api/photos")).photos);
+  if (moved) renderAll();
+  else {
+    renderKpis();
+    renderRequests();
+    renderPhotosGrid();
+  }
+}
+
+async function act(button, work, message) {
+  if (button) button.disabled = true;
+  try {
+    await work();
+    if (message) showToast(message);
+  } catch (ex) {
+    showToast(ex.message, true);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function decide(id, decision, note = "") {
+  try {
+    await send(`/api/admin/requests/${encodeURIComponent(id)}/${decision}`, "POST", { note });
+  } finally {
+    await refreshRequests().catch(() => {});
+  }
+}
+
+// --- Team ---
+
+function assignmentLabel(item) {
+  const [stateId, locId] = item.split("/");
+  const st = stateById(stateId);
+  if (!st) return null;
+  if (!locId) return `All of ${st.name}`;
+  const loc = st.locations.find((l) => l.id === locId);
+  return loc ? loc.name : null;
+}
+
+function renderTeam() {
+  const tbody = document.getElementById("team-tbody");
+  tbody.innerHTML = accounts.length ? accounts.map((a) => {
+    const labels = (a.assignments || []).map(assignmentLabel).filter(Boolean);
+    const access = a.role !== "user" ? "Everything"
+      : labels.length ? labels.slice(0, 4).join(", ") + (labels.length > 4 ? ` +${labels.length - 4} more` : "")
+      : "No stations assigned";
+    const actions = a.role === "superadmin" ? "" : `
+      <div class="row-actions">
+        <button type="button" class="btn btn-outline btn-sm" data-edit-account="${esc(a.id)}">Edit</button>
+        <button type="button" class="btn btn-outline btn-sm" data-password-account="${esc(a.id)}">Change Password</button>
+        <button type="button" class="btn btn-outline btn-sm" data-toggle-account="${esc(a.id)}">${a.active ? "Disable" : "Enable"}</button>
+        <button type="button" class="btn btn-danger btn-sm" data-delete-account="${esc(a.id)}">Delete</button>
+      </div>`;
+    return `
+      <tr>
+        <td><strong>${esc(a.name)}</strong><div class="photo-card-meta">@${esc(a.username)}</div></td>
+        <td>${ROLE_LABELS[a.role]}</td>
+        <td>${esc(access)}</td>
+        <td><span class="status-pill status-${a.active ? "approved" : "cancelled"}">${a.active ? "Active" : "Disabled"}</span></td>
+        <td>${esc(a.createdBy || "—")}</td>
+        <td class="actions-col">${actions}</td>
+      </tr>`;
+  }).join("") : '<tr><td colspan="6" class="empty-cell">No user accounts yet. Add one to get started.</td></tr>';
+}
+
+async function reloadTeam() {
+  accounts = (await api("/api/admin/accounts")).accounts;
+  renderTeam();
+}
+
+function renderAssignments() {
+  const query = document.getElementById("assign-search").value.trim().toLowerCase();
+  const list = document.getElementById("assign-list");
+  const open = new Set([...list.querySelectorAll("details[open]")].map((d) => d.dataset.state));
+  list.innerHTML = inventory.states.map((st) => {
+    const whole = assigned.has(st.id);
+    const locs = st.locations.filter((l) => !query || l.name.toLowerCase().includes(query) || st.name.toLowerCase().includes(query));
+    if (query && !locs.length) return "";
+    const picked = st.locations.filter((l) => assigned.has(`${st.id}/${l.id}`)).length;
+    return `
+      <details data-state="${esc(st.id)}"${query || open.has(st.id) ? " open" : ""}>
+        <summary><strong>${esc(st.name)}</strong> <span class="muted">${whole ? "All stations" : picked ? `${picked} selected` : ""}</span></summary>
+        <label class="checkbox-row"><input type="checkbox" data-assign="${esc(st.id)}"${whole ? " checked" : ""}><strong>All stations in ${esc(st.name)}</strong></label>
+        <div class="assign-grid">
+          ${locs.map((l) => {
+            const key = `${st.id}/${l.id}`;
+            return `<label class="checkbox-row"><input type="checkbox" data-assign="${esc(key)}"${whole ? " checked disabled" : assigned.has(key) ? " checked" : ""}>${esc(l.name)}</label>`;
+          }).join("")}
+        </div>
+      </details>`;
+  }).join("") || '<p class="muted">No matching stations.</p>';
+  const labels = [...assigned].map(assignmentLabel);
+  document.getElementById("assign-summary").textContent = labels.length
+    ? `Assigned: ${labels.join(", ")}`
+    : "Nothing assigned yet. This user won't be able to change any photos.";
+}
+
+function syncRoleField() {
+  document.getElementById("assign-field").hidden = document.getElementById("account-role").value !== "user";
+}
+
+function openAccountModal(account = null) {
+  const el = (id) => document.getElementById(id);
+  el("account-form").reset();
+  el("account-password").type = "password";
+  el("account-error").hidden = true;
+  el("account-edit-id").value = account ? account.id : "";
+  el("account-modal-title").textContent = account ? `Edit ${account.name}` : "Add Account";
+  el("account-role").value = account ? account.role : "user";
+  el("account-role-field").hidden = Boolean(account) || me.role !== "superadmin";
+  el("account-name").value = account ? account.name : "";
+  el("account-username").value = account ? account.username : "";
+  el("account-username").disabled = Boolean(account);
+  el("account-password").required = !account;
+  el("account-password-fields").hidden = Boolean(account);
+  assigned.clear();
+  (account ? account.assignments : []).filter(assignmentLabel).forEach((item) => assigned.add(item));
+  el("assign-list").innerHTML = "";
+  syncRoleField();
+  renderAssignments();
+  el("modal-account").hidden = false;
+  el("account-name").focus();
+}
+
+// --- Download password ---
+
+function renderDownloadSettings() {
+  const { configured, updatedBy, updatedAt } = downloadSettings;
+  document.getElementById("download-status").textContent = configured
+    ? `Visitor downloads are on. Password last set by ${updatedBy} on ${when(updatedAt)}. Changing it locks out anyone using the old one.`
+    : "Visitor downloads are off. Set a password to allow them.";
+  document.getElementById("btn-clear-download").hidden = !configured;
+}
+
+// --- Events ---
+
+const byId = (id) => document.getElementById(id);
+byId("btn-bell").addEventListener("click", () => selectTab("requests"));
+byId("btn-notice").addEventListener("click", () => selectTab("requests"));
+byId("btn-open-add-account").addEventListener("click", () => openAccountModal());
+byId("account-role").addEventListener("change", syncRoleField);
+byId("assign-search").addEventListener("input", renderAssignments);
+byId("assign-search").addEventListener("keydown", (e) => { if (e.key === "Enter") e.preventDefault(); });
+byId("assign-list").addEventListener("change", (e) => {
+  const key = e.target.dataset.assign;
+  if (!key) return;
+  if (e.target.checked) {
+    assigned.add(key);
+    if (!key.includes("/")) [...assigned].filter((k) => k.startsWith(`${key}/`)).forEach((k) => assigned.delete(k));
+  } else assigned.delete(key);
+  const top = byId("assign-list").scrollTop;
+  renderAssignments();
+  byId("assign-list").scrollTop = top;
+  byId("assign-list").querySelector(`[data-assign="${key}"]`)?.focus({ preventScroll: true });
+});
+document.querySelectorAll("[data-reveal]").forEach((box) => {
+  box.addEventListener("change", () => { byId(box.dataset.reveal).type = box.checked ? "text" : "password"; });
+});
+
+byId("account-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const id = byId("account-edit-id").value;
+  const body = { name: byId("account-name").value };
+  if (byId("account-role").value === "user") body.assignments = [...assigned];
+  if (!id) Object.assign(body, { password: byId("account-password").value, username: byId("account-username").value, role: byId("account-role").value });
+  const btn = byId("btn-save-account");
+  btn.disabled = true;
+  byId("account-error").hidden = true;
+  try {
+    const res = await send(id ? `/api/admin/accounts/${id}` : "/api/admin/accounts", id ? "PATCH" : "POST", body);
+    closeAllModals();
+    byId("account-password").value = "";
+    await reloadTeam();
+    showToast(id ? `Saved ${res.account.name}.` : `Created account "${res.account.username}".`);
+  } catch (ex) {
+    byId("account-error").textContent = ex.message;
+    byId("account-error").hidden = false;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+byId("reject-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  act(e.submitter, async () => {
+    await decide(byId("reject-id").value, "reject", byId("reject-note").value);
+    closeAllModals();
+  }, "Request rejected.");
+});
+
+// With an account, set that person's password; without one, change the super admin's own.
+function openPasswordModal(account = null) {
+  byId("password-form").reset();
+  byId("new-password").type = "password";
+  byId("password-account-id").value = account ? account.id : "";
+  byId("password-title").textContent = account ? `Change Password for ${account.name}` : "Change My Password";
+  byId("password-help").hidden = !account;
+  byId("current-password-field").hidden = Boolean(account);
+  byId("current-password").required = !account;
+  byId("modal-password").hidden = false;
+  byId(account ? "new-password" : "current-password").focus();
+}
+
+byId("btn-account").addEventListener("click", () => openPasswordModal());
+byId("password-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const id = byId("password-account-id").value;
+  const newPassword = byId("new-password").value;
+  const target = accounts.find((a) => a.id === id);
+  act(e.submitter, async () => {
+    if (id) await send(`/api/admin/accounts/${id}`, "PATCH", { password: newPassword });
+    else await send("/api/account/password", "POST", { currentPassword: byId("current-password").value, newPassword });
+    e.target.reset();
+    closeAllModals();
+  }, target ? `Password changed for ${target.name}.` : "Your password was changed.");
+});
+
+byId("download-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  act(e.submitter, async () => {
+    downloadSettings = await send("/api/admin/download-password", "PUT", { password: byId("download-password").value });
+    e.target.reset();
+    byId("download-password").type = "password";
+    renderDownloadSettings();
+  }, "Download password saved.");
+});
+byId("btn-clear-download").addEventListener("click", (e) => {
+  if (!confirm("Turn off catalogue downloads for visitors?")) return;
+  act(e.currentTarget, async () => {
+    downloadSettings = await send("/api/admin/download-password", "DELETE");
+    renderDownloadSettings();
+  }, "Visitor downloads are off.");
+});
+
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest("button");
+  if (!btn) return;
+  const d = btn.dataset;
+  const find = (id) => accounts.find((a) => a.id === id);
+  if (d.approve) act(btn, () => decide(d.approve, "approve"), "Approved. The change is live.");
+  else if (d.reject) {
+    byId("reject-id").value = d.reject;
+    byId("reject-note").value = "";
+    byId("modal-reject").hidden = false;
+    byId("reject-note").focus();
+  } else if (d.cancelRequest) {
+    if (!confirm("Cancel this request?")) return;
+    act(btn, async () => {
+      await send(`/api/requests/${d.cancelRequest}/cancel`, "POST");
+      await refreshRequests();
+    }, "Request cancelled.");
+  } else if (d.editAccount) openAccountModal(find(d.editAccount));
+  else if (d.passwordAccount) openPasswordModal(find(d.passwordAccount));
+  else if (d.toggleAccount) {
+    const a = find(d.toggleAccount);
+    act(btn, async () => {
+      await send(`/api/admin/accounts/${a.id}`, "PATCH", { active: !a.active });
+      await reloadTeam();
+    }, `${a.name} ${a.active ? "disabled" : "enabled"}.`);
+  } else if (d.deleteAccount) {
+    const a = find(d.deleteAccount);
+    if (!confirm(`Delete the account for ${a.name}? Their pending requests will be cancelled.`)) return;
+    act(btn, async () => {
+      await send(`/api/admin/accounts/${a.id}`, "DELETE");
+      await reloadTeam();
+      await refreshRequests();
+    }, `Deleted ${a.name}.`);
+  }
+});
+
+setInterval(() => {
+  if (me && inventory && !document.hidden) refreshRequests(true).catch(() => {});
+}, 15000);
+document.addEventListener("visibilitychange", () => {
+  if (me && inventory && !document.hidden) refreshRequests(true).catch(() => {});
+});
+
 // Boot
 (async function init() {
   try {
     const session = await api("/api/admin/session");
-    if (session.authenticated) {
-      showDashboard();
-      await loadAllData();
-    } else {
-      showLogin();
-    }
+    if (session.authenticated) await showDashboard(session.account);
+    else showLogin();
   } catch {
     showLogin();
   }

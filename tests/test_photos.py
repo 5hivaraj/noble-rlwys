@@ -52,9 +52,13 @@ class PhotoTests(unittest.TestCase):
         self.app.testing = True
         self.browser = self.app.test_client()
 
-    def upload(self, password=PASSWORD, **fields):
+    def login(self, password=PASSWORD):
+        return self.browser.post("/api/admin/login", json={"username": "superadmin", "password": password})
+
+    def upload(self, **fields):
+        self.login()
         return self.browser.post(
-            "/api/photos", data={"password": password, "scope": SCOPE, "file": (image_file(), "Sign.png"), **fields}
+            "/api/photos", data={"scope": SCOPE, "file": (image_file(), "Sign.png"), **fields}
         )
 
     def migrate_real_backup(self):
@@ -112,12 +116,14 @@ class PhotoTests(unittest.TestCase):
     def test_auth_validation_and_public_files(self):
         self.migrate_real_backup()
         original_keys = self.s3_keys()
-        self.assertEqual(self.browser.post("/api/auth", json={"password": PASSWORD}).status_code, 200)
-        self.assertEqual(self.browser.post("/api/auth", json=[]).status_code, 400)
-        self.assertEqual(self.browser.post("/api/auth", json={"password": "x" * 4096}).status_code, 413)
-        self.assertEqual(self.upload(password="wrong").status_code, 401)
+        self.assertEqual(self.browser.post("/api/admin/login", json=[]).status_code, 400)
+        self.assertEqual(self.login("x" * 4096).status_code, 413)
+        self.assertEqual(self.login("wrong").status_code, 401)
+        # The old shared photo password no longer authorizes changes.
+        shared = {"password": PASSWORD, "scope": SCOPE, "file": (image_file(), "Sign.png")}
+        self.assertEqual(self.browser.post("/api/photos", data=shared).status_code, 401)
         existing = self.browser.get("/api/photos").json["photos"][0]["id"]
-        self.assertEqual(self.browser.delete(f"/api/photos/{existing}", json={"password": "wrong"}).status_code, 401)
+        self.assertEqual(self.browser.delete(f"/api/photos/{existing}", json={"password": PASSWORD}).status_code, 401)
         self.assertEqual(self.upload(scope="other").status_code, 400)
         self.assertEqual(self.upload(file=(BytesIO(b"not an image"), "bad.png")).status_code, 400)
         self.assertEqual(self.s3_keys(), original_keys)

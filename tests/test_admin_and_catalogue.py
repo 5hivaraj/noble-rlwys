@@ -9,6 +9,7 @@ import openpyxl
 from moto import mock_aws
 from PIL import Image
 
+from catalogue_export import format_sizes_text, group_photos_by_format
 from inventory_storage import INVENTORY_KEY
 from photo_storage import PhotoStore
 from server import ROOT, create_app
@@ -40,7 +41,7 @@ class AdminAndCatalogueTests(unittest.TestCase):
         self.client = self.app.test_client()
 
     def login(self):
-        res = self.client.post("/api/admin/login", json={"password": PASSWORD})
+        res = self.client.post("/api/admin/login", json={"username": "superadmin", "password": PASSWORD})
         self.assertEqual(res.status_code, 200)
         return res
 
@@ -60,7 +61,7 @@ class AdminAndCatalogueTests(unittest.TestCase):
         self.assertFalse(self.client.get("/api/admin/session").json["authenticated"])
         self.assertEqual(self.client.post("/api/admin/states", json={"name": "Kerala"}).status_code, 401)
         self.assertEqual(self.client.post("/api/admin/media", json={"name": "Standee"}).status_code, 401)
-        self.assertEqual(self.client.post("/api/admin/login", json={"password": "wrong"}).status_code, 401)
+        self.assertEqual(self.client.post("/api/admin/login", json={"username": "superadmin", "password": "wrong"}).status_code, 401)
 
         self.login()
         self.assertTrue(self.client.get("/api/admin/session").json["authenticated"])
@@ -184,6 +185,39 @@ class AdminAndCatalogueTests(unittest.TestCase):
 
         # Reject empty selection
         self.assertEqual(self.client.get("/api/catalogue/pdf?city=invalid/none").status_code, 400)
+
+
+class PhotoGroupingTests(unittest.TestCase):
+    media = {"ddis": {"name": "DDIS"}, "led": {"name": "LED Video Walls", "alias": "Videowall"}}
+    assets = [
+        {"mediaId": "ddis", "size": "Each 32 inches", "quantity": 3},
+        {"mediaId": "led", "size": "Each 8 ft × 4 ft", "quantity": 2},
+        {"mediaId": "led", "size": "Each 10 ft × 6 ft", "quantity": 1},
+        {"mediaId": "led", "size": "Each 8 ft × 4 ft", "quantity": 4},
+    ]
+
+    @staticmethod
+    def photo(media_id=None):
+        return {"scope": f"place:ka/city/{media_id}" if media_id else "station:ka/city"}
+
+    def test_groups_follow_inventory_order_with_totals(self):
+        photos = [self.photo(), self.photo("led"), self.photo("gone"), self.photo("ddis"), self.photo("led")]
+        groups = group_photos_by_format(photos, self.assets, self.media)
+        self.assertEqual([g["title"] for g in groups], ["DDIS", "LED Video Walls", "gone", "Station Overview"])
+        self.assertEqual([g["quantity"] for g in groups], [3, 7, None, None])
+        self.assertEqual(len(groups[1]["photos"]), 2)
+        self.assertEqual(format_sizes_text(groups[0]["sizes"]), "Size: 32 inches")
+        self.assertEqual(format_sizes_text(groups[1]["sizes"]), "Sizes (qty): 8 ft × 4 ft (6) · 10 ft × 6 ft (1)")
+
+    def test_photo_limit_is_shared_across_formats(self):
+        photos = [self.photo("led")] * 20 + [self.photo("ddis")]
+        groups = group_photos_by_format(photos, self.assets, self.media, limit=12)
+        self.assertEqual([len(g["photos"]) for g in groups], [1, 11])
+
+    def test_many_sizes_are_summarised(self):
+        sizes = [(f"{n} ft", 1) for n in range(9)]
+        self.assertTrue(format_sizes_text(sizes).endswith("+3 more"))
+        self.assertEqual(format_sizes_text([("", 5)]), "")
 
 
 if __name__ == "__main__":

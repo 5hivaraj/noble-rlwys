@@ -15,6 +15,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import (
+    CondPageBreak,
     HRFlowable,
     Image as RLImage,
     KeepTogether,
@@ -88,15 +89,78 @@ def photos_for_location(all_photos, state_id, location_id):
     return matched
 
 
-def scope_label(scope, media_map):
-    if scope.startswith("station:"):
-        return "Station Overview"
+def scope_media_id(scope):
+    """Return the media format a photo belongs to, or None for general station photos."""
+    scope = str(scope or "")
     if scope.startswith("place:"):
         parts = scope.split("/")
         if len(parts) == 3:
-            media = media_map.get(parts[2])
-            return media["name"] if media else parts[2]
-    return "Site Photo"
+            return parts[2]
+    return None
+
+
+def group_photos_by_format(photos, assets, media_map, limit=MAX_PHOTOS_PER_CITY):
+    """Group a city's photos by media format, in the same order as its inventory table.
+
+    When there are more photos than `limit`, they are shared across formats so
+    that one heavily photographed format cannot crowd out the others.
+    """
+    by_format = defaultdict(list)
+    for row in photos:
+        by_format[scope_media_id(row.get("scope"))].append(row)
+
+    assets_by_format = defaultdict(list)
+    for asset in assets:
+        assets_by_format[asset["mediaId"]].append(asset)
+
+    order = [mid for mid in assets_by_format if mid in by_format]
+    order += [mid for mid in by_format if mid is not None and mid not in assets_by_format]
+    if None in by_format:
+        order.append(None)
+
+    quota = dict.fromkeys(order, 0)
+    remaining = min(limit, len(photos))
+    while remaining > 0:
+        for mid in order:
+            if remaining and quota[mid] < len(by_format[mid]):
+                quota[mid] += 1
+                remaining -= 1
+
+    groups = []
+    for mid in order:
+        if not quota[mid]:
+            continue
+        group = {"title": "Station Overview", "alias": None, "quantity": None, "sizes": [],
+                 "is_format": mid is not None, "photos": by_format[mid][:quota[mid]]}
+        if mid is not None:
+            media = media_map.get(mid, {})
+            group["title"] = media.get("name") or mid
+            group["alias"] = media.get("alias")
+            rows = assets_by_format.get(mid, [])
+            if rows:
+                sizes = defaultdict(int)
+                for asset in rows:
+                    size = str(asset.get("size") or "").strip()
+                    if size.lower().startswith("each "):
+                        size = size[5:].strip()
+                    sizes[size] += int(asset.get("quantity") or 0)
+                group["quantity"] = sum(sizes.values())
+                group["sizes"] = list(sizes.items())
+        groups.append(group)
+    return groups
+
+
+def format_sizes_text(sizes, max_listed=6):
+    """Describe the sizes in a photo group, with a per-size quantity when there are several."""
+    if not any(size for size, _ in sizes):
+        return ""
+    if len(sizes) == 1:
+        return f"Size: {sizes[0][0]}"
+    listed = [f"{size or 'Unspecified'} ({fmt_int(qty)})" for size, qty in sizes[:max_listed]]
+    extra = len(sizes) - max_listed
+    if extra > 0:
+        listed.append(f"+{extra} more")
+    return "Sizes (qty): " + " · ".join(listed)
 
 
 def _fit_photo_bytes(raw_bytes, max_w=720, max_h=480):
@@ -113,7 +177,8 @@ def _fit_photo_bytes(raw_bytes, max_w=720, max_h=480):
 def build_pdf_catalogue(inventory, selected, photo_store, root_dir):
     """Build a branded PDF catalogue containing live tables and S3 photos."""
     media_map = {m["id"]: m for m in inventory.get("media", [])}
-    all_photos = photo_store.list_photos() if photo_store else []
+    # Videos cannot be embedded in the PDF.
+    all_photos = [p for p in photo_store.list_photos() if p.get("kind") != "video"] if photo_store else []
     subtitle, _ = catalogue_title_and_filename(selected, "pdf")
     generated = datetime.now(timezone.utc).strftime("%d %B %Y")
 
@@ -219,6 +284,24 @@ def build_pdf_catalogue(inventory, selected, photo_store, root_dir):
         textColor=MUTED,
         spaceBefore=3,
     )
+    group_label = ParagraphStyle(
+        "GroupLabel",
+        parent=styles["Normal"],
+        fontName="Helvetica-Bold",
+        fontSize=7,
+        leading=9,
+        textColor=MUTED,
+    )
+    group_title = ParagraphStyle(
+        "GroupTitle",
+        parent=styles["Normal"],
+        fontName="Helvetica-Bold",
+        fontSize=11.5,
+        leading=15,
+        textColor=TEAL_DEEP,
+    )
+    group_qty_label = ParagraphStyle("GroupQtyLabel", parent=group_label, alignment=2)
+    group_qty = ParagraphStyle("GroupQty", parent=group_title, alignment=2, textColor=INK)
     kpi_label = ParagraphStyle(
         "KpiLabel",
         parent=styles["Normal"],
@@ -414,11 +497,13 @@ def build_pdf_catalogue(inventory, selected, photo_store, root_dir):
                 Paragraph("No media assets recorded yet for this city.", meta_style),
             ]))
 
-        # Attach S3 site photographs for this city
-        city_photos = photos_for_location(all_photos, st["id"], loc["id"])[:MAX_PHOTOS_PER_CITY]
-        photo_cards = []
-        if photo_store and city_photos:
-            for row in city_photos:
+        # Attach S3 site photographs for this city, grouped by media format
+        city_photos = photos_for_location(all_photos, st["id"], loc["id"])
+        group_tables = []
+        shown_photos = 0
+        for group in (group_photos_by_format(city_photos, assets, media_map) if photo_store else []):
+            photo_cards = []
+            for row in group["photos"]:
                 try:
                     raw_img = photo_store.get_photo(row["id"])
                 except Exception:
@@ -434,31 +519,76 @@ def build_pdf_catalogue(inventory, selected, photo_store, root_dir):
                 scale = min(box_w / pw, max_h / ph)
                 disp_w = pw * scale
                 disp_h = ph * scale
-                tag = scope_label(row.get("scope", ""), media_map)
-                cap = f"<b>{xml_escape(tag)}</b> — {xml_escape(row.get('name', 'Photo'))}"
                 photo_cards.append([
                     RLImage(img_buf, width=disp_w, height=disp_h),
-                    Paragraph(cap, caption_style),
+                    Paragraph(xml_escape(row.get("name") or "Photo"), caption_style),
                 ])
+            if not photo_cards:
+                continue
+            shown_photos += len(photo_cards)
 
-        if photo_cards:
-            story.append(Spacer(1, 4 * mm))
-            story.append(Paragraph(f"Site Photographs ({len(photo_cards)})", section_label))
-            grid_rows = []
+            title = xml_escape(group["title"])
+            if group["alias"]:
+                title += f" <font name='Helvetica' size='8.5' color='#5c6773'>({xml_escape(group['alias'])})</font>"
+            heading = []
+            if group["is_format"]:
+                heading.append(Paragraph("MEDIA TYPE / FORMAT", group_label))
+            heading.append(Paragraph(title, group_title))
+            qty_cell = ""
+            if not group["is_format"]:
+                heading.append(Paragraph("General photos of this station", cell_style))
+            elif group["quantity"] is None:
+                heading.append(Paragraph("Quantity not recorded for this station", cell_style))
+            else:
+                sizes_text = format_sizes_text(group["sizes"])
+                if sizes_text:
+                    heading.append(Paragraph(xml_escape(sizes_text), cell_style))
+                qty_cell = [
+                    Paragraph("QUANTITY", group_qty_label),
+                    Paragraph(fmt_int(group["quantity"]), group_qty),
+                ]
+            header = Table([[heading, qty_cell]], colWidths=[content_w * 0.78, content_w * 0.22])
+            header.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, -1), TEAL_LIGHT),
+                ("LINEBEFORE", (0, 0), (0, 0), 3, TEAL),
+                ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ]))
+
+            # The heading is a repeating table row, so it stays with its photos across pages.
+            grid_rows = [[header, ""]]
             for i in range(0, len(photo_cards), 2):
                 left = photo_cards[i]
                 right = photo_cards[i + 1] if i + 1 < len(photo_cards) else ""
                 grid_rows.append([left, right])
             col_w = content_w / 2
-            grid = Table(grid_rows, colWidths=[col_w, col_w])
+            grid = Table(grid_rows, colWidths=[col_w, col_w], repeatRows=1)
             grid.setStyle(TableStyle([
                 ("VALIGN", (0, 0), (-1, -1), "TOP"),
                 ("LEFTPADDING", (0, 0), (-1, -1), 3),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 3),
-                ("TOPPADDING", (0, 0), (-1, -1), 4),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ("SPAN", (0, 0), (1, 0)),
+                ("LEFTPADDING", (0, 0), (1, 0), 0),
+                ("RIGHTPADDING", (0, 0), (1, 0), 0),
+                ("TOPPADDING", (0, 0), (1, 0), 0),
+                ("BOTTOMPADDING", (0, 0), (1, 0), 2),
             ]))
-            story.append(grid)
+            group_tables.append(grid)
+
+        if group_tables:
+            # Avoid leaving the section title stranded at the bottom of a page.
+            story.append(CondPageBreak(100 * mm))
+            story.append(Spacer(1, 4 * mm))
+            story.append(Paragraph(f"Site Photographs ({shown_photos})", section_label))
+            for group_idx, grid in enumerate(group_tables):
+                if group_idx:
+                    story.append(Spacer(1, 4 * mm))
+                story.append(grid)
 
     def draw_footer(canvas, doc_obj):
         canvas.saveState()

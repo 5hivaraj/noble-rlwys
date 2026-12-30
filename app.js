@@ -15,13 +15,37 @@ let openPicker = null;
 let pickerQuery = "";
 let userPhotos = [];
 let lightboxZoom = 1;
-let pendingPhotoScope = null;
-let pendingRemoveId = null;
-let pendingPassword = "";
+let account = null;
+let afterUnlock = null;
 let photoNotice = "";
+let photoNoticeOk = false;
 let photoNoticeTimer = 0;
 let inventorySignature = "";
 const selectedCatalogueCities = new Set();
+
+function loadAccount() {
+  return fetch("/api/admin/session", { cache: "no-store" })
+    .then((response) => (response.ok ? response.json() : Promise.reject()))
+    .then((payload) => {
+      const next = payload.account || null;
+      if (JSON.stringify(next) === JSON.stringify(account)) return;
+      account = next;
+      render();
+    })
+    .catch(() => {});
+}
+
+function isAdmin() {
+  return Boolean(account) && (account.role === "admin" || account.role === "superadmin");
+}
+
+function canEditPhotos(scope) {
+  if (!account) return false;
+  if (isAdmin()) return true;
+  const [stateId, locationId] = scope.split(":")[1].split("/");
+  const assigned = account.assignments || [];
+  return assigned.includes(stateId) || assigned.includes(`${stateId}/${locationId}`);
+}
 
 function loadLiveInventory() {
   return fetch("/api/inventory", { cache: "no-store" })
@@ -78,6 +102,7 @@ function boot() {
   paintCoverStats();
   render();
   refreshPhotos();
+  loadAccount();
   bindCatalogueModal();
   loadLiveInventory().then((changed) => {
     if (changed) render();
@@ -89,6 +114,7 @@ function boot() {
     .catch(() => {});
   setInterval(() => {
     if (document.hidden) return;
+    loadAccount();
     loadLiveInventory().then((changed) => {
       if (changed) render();
     });
@@ -99,6 +125,7 @@ function boot() {
       .catch(() => {});
   }, 15000);
   window.addEventListener("focus", () => {
+    loadAccount();
     loadLiveInventory().then((changed) => {
       if (changed) render();
     });
@@ -228,6 +255,7 @@ function loadUserPhotos() {
       src: photo.src,
       project: "Added here",
       caption: photo.name,
+      video: photo.kind === "video",
     }));
     const sharedIds = new Set(shared.map((photo) => photo.id));
     const local = localRows
@@ -256,8 +284,9 @@ function loadUserPhotos() {
   });
 }
 
-function setPhotoNotice(text) {
+function setPhotoNotice(text, ok = false) {
   photoNotice = text;
+  photoNoticeOk = ok;
   clearTimeout(photoNoticeTimer);
   if (!text) return;
   photoNoticeTimer = setTimeout(() => {
@@ -266,38 +295,83 @@ function setPhotoNotice(text) {
   }, 6000);
 }
 
-function showAddedPhotos(scope, files, password) {
-  const body = new FormData();
-  body.append("password", password);
-  body.append("scope", scope);
-  files.forEach((file) => body.append("file", file));
-  return fetch("/api/photos", { method: "POST", body })
-    .then(async (response) => {
-      const payload = await response.json().catch(() => ({}));
-      if (response.status === 401) {
-        setPhotoNotice("Incorrect password. The picture was not added.");
-        render();
-        return;
-      }
-      if (!response.ok) {
-        setPhotoNotice(payload.error || "That picture could not be saved.");
-        render();
-        return;
-      }
-      setPhotoNotice("");
-      return loadUserPhotos().then(() => {
-        render();
-        const fresh = document.querySelector(".hero-preview.is-photo, .station-hero, [data-gallery='added']");
-        if (fresh) fresh.scrollIntoView({ block: "center" });
-      });
-    })
-    .catch(() => {
-      setPhotoNotice("The photo store is not reachable.");
-      render();
-    });
+function isVideoFile(file) {
+  return file.type.startsWith("video/") || /\.(mp4|m4v|mov|webm)$/i.test(file.name);
 }
 
-function removeUserPhoto(id, password) {
+// Videos go up one per request; photos keep going up together.
+async function uploadMedia(scope, files) {
+  const videos = files.filter(isVideoFile);
+  const images = files.filter((file) => !isVideoFile(file));
+  const result = { count: 0, pending: false, errors: [], expired: false };
+  const post = async (url, batch) => {
+    const body = new FormData();
+    body.append("scope", scope);
+    batch.forEach((file) => body.append("file", file));
+    const response = await fetch(url, { method: "POST", body });
+    const payload = await response.json().catch(() => ({}));
+    if (response.status === 401) {
+      result.expired = true;
+      return;
+    }
+    if (!response.ok) {
+      result.errors.push(payload.error || (response.status === 413 ? "That upload is too large." : "That file could not be saved."));
+      return;
+    }
+    result.pending = Boolean(payload.pending);
+    result.count += (payload.pending ? payload.requests : payload.photos).length;
+  };
+  if (videos.length) {
+    const response = await fetch("/api/video-limit", { cache: "no-store" });
+    if (response.status === 401) return { ...result, expired: true };
+    if (!response.ok) throw new Error("Could not check the video size limit.");
+    const { limitMb } = await response.json();
+    for (const file of videos) {
+      if (file.size > limitMb * 1024 * 1024) {
+        result.errors.push(`"${file.name}" is larger than the ${limitMb} MB video limit.`);
+      } else {
+        await post("/api/videos", [file]);
+        if (result.expired) return result;
+      }
+    }
+  }
+  if (images.length) await post("/api/photos", images);
+  return result;
+}
+
+async function showAddedPhotos(scope, files) {
+  setPhotoNotice("Uploading...", true);
+  clearTimeout(photoNoticeTimer);
+  render();
+  try {
+    const result = await uploadMedia(scope, files);
+    if (result.expired) {
+      account = null;
+      setPhotoNotice("Your session expired. Sign in again to upload.");
+      render();
+      return;
+    }
+    const done = result.pending
+      ? "Sent for approval. Your uploads will appear here once an admin approves them."
+      : "";
+    if (result.errors.length) {
+      setPhotoNotice([result.count ? `${result.count} uploaded.` : "", ...result.errors].filter(Boolean).join(" "));
+    } else {
+      setPhotoNotice(done, true);
+    }
+    await loadUserPhotos();
+    render();
+    if (!result.pending && result.count && !result.errors.length) {
+      const fresh = document.querySelector(".hero-preview.is-photo, .station-hero, [data-gallery='added']");
+      if (fresh) fresh.scrollIntoView({ block: "center" });
+    }
+  } catch (err) {
+    setPhotoNotice("The upload could not be completed. Check your connection and try again.");
+    render();
+  }
+}
+
+function removeUserPhoto(id) {
   const local = userPhotos.find((photo) => photo.id === id && photo.localOnly);
   if (local) {
     return deleteLocalPhoto(id)
@@ -308,20 +382,22 @@ function removeUserPhoto(id, password) {
         render();
       });
   }
-  return fetch(`/api/photos/${encodeURIComponent(id)}`, {
-    method: "DELETE",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ password }),
-  })
+  return fetch(`/api/photos/${encodeURIComponent(id)}`, { method: "DELETE" })
     .then(async (response) => {
       const payload = await response.json().catch(() => ({}));
       if (response.status === 401) {
-        setPhotoNotice("Incorrect password. The picture was not removed.");
+        account = null;
+        setPhotoNotice("Your session expired. Sign in again to remove photos.");
         render();
         return;
       }
       if (!response.ok) {
         setPhotoNotice(payload.error || "This photo could not be removed.");
+        render();
+        return;
+      }
+      if (payload.pending) {
+        setPhotoNotice("Removal sent for approval. It stays here until an admin approves it.", true);
         render();
         return;
       }
@@ -337,7 +413,8 @@ function removeUserPhoto(id, password) {
     });
 }
 
-function migrateLocalPhotos(password) {
+function migrateLocalPhotos() {
+  if (!isAdmin()) return;
   return readLocalPhotoRows()
     .catch(() => [])
     .then(async (rows) => {
@@ -345,7 +422,6 @@ function migrateLocalPhotos(password) {
       for (const row of rows) {
         if (!row || !row.blob) continue;
         const body = new FormData();
-        body.append("password", password);
         body.append("scope", row.scope);
         body.append("sourceId", row.id);
         const type = row.blob.type || "image/jpeg";
@@ -470,7 +546,7 @@ function topbar() {
       </a>
       <div class="nav-right">
         <button type="button" class="nav-cat-btn" data-open-catalogue>Download Catalogue</button>
-        <a class="replay-cover-btn nav-admin-link" href="/admin">Admin</a>
+        <a class="replay-cover-btn nav-admin-link" href="/admin">${account ? (isAdmin() ? "Admin Panel" : "My Panel") : "Sign In"}</a>
         <button type="button" class="replay-cover-btn" data-show-cover>Welcome Cover</button>
       </div>
     </header>
@@ -643,7 +719,7 @@ function crumb(items) {
 }
 
 function latestIn(scope) {
-  const photos = photosIn(scope);
+  const photos = photosIn(scope).filter((photo) => !photo.video);
   return photos.length ? photos[photos.length - 1] : null;
 }
 
@@ -670,39 +746,42 @@ function thumbButton(media, state, location) {
 }
 
 function photoHint(scope) {
-  if (scope.startsWith("place:")) return "These pictures stay with this format at this station. Anyone who opens the inventory can see them.";
-  if (scope.startsWith("station:")) return "All pictures for this station are shown here, including each format. Anyone who opens the inventory can see them.";
+  if (scope.startsWith("place:")) return "These photos and videos stay with this format at this station. Anyone who opens the inventory can see them.";
+  if (scope.startsWith("station:")) return "All photos and videos for this station are shown here, including each format. Anyone who opens the inventory can see them.";
   return "Anyone who opens the inventory can see these pictures.";
 }
 
 function photoBox(scope, photos) {
   const shown = photos || photosIn(scope);
+  const editable = canEditPhotos(scope);
   const cards = shown
     .map(
       (photo, index) => `
         <div class="shot-wrap">
           <button class="shot" type="button" data-shot="${index}">
-            <img src="${esc(photo.src)}" alt="${esc(photo.caption)}">
+            ${photo.video
+              ? `<span class="shot-media"><video src="${esc(photo.src)}#t=0.1" preload="metadata" muted playsinline tabindex="-1"></video><span class="play-badge" aria-label="Play video">&#9654;</span></span>`
+              : `<img src="${esc(photo.src)}" alt="${esc(photo.caption)}">`}
             <span class="shot-copy">
               <span class="project">${esc((photos ? photoPlaceName(photo) : "Added here") + (photo.localOnly ? " · only on this phone" : ""))}</span>
               <span class="caption">${esc(photo.caption)}</span>
             </span>
           </button>
-          <button class="shot-remove" type="button" data-remove-photo="${esc(photo.id)}">Remove</button>
+          ${editable ? `<button class="shot-remove" type="button" data-remove-photo="${esc(photo.id)}">Remove</button>` : ""}
         </div>`
     )
     .join("");
-  const empty = shown.length ? "" : `<p class="photo-empty">No photos on this page yet.</p>`;
+  const empty = shown.length ? "" : `<p class="photo-empty">No photos or videos on this page yet.</p>`;
   const galleryKind = photos ? "station-all" : "added";
   return `
     <section class="photo-box">
       <div class="photo-box-head">
-        <h2>Photos</h2>
-        <button class="add-photo" type="button" data-ask-photo="${esc(scope)}">Add photos</button>
+        <h2>Photos &amp; Videos</h2>
+        ${editable ? `<button class="add-photo" type="button" data-ask-photo="${esc(scope)}">Add photos or videos</button>` : ""}
       </div>
       <p class="photo-hint">${esc(photoHint(scope))}</p>
-      ${photoNotice ? `<p class="gate-error">${esc(photoNotice)}</p>` : ""}
-      <p class="photo-status">${shown.length ? esc(count(shown.length, "photo on this page", "photos on this page")) : ""}</p>
+      ${photoNotice ? `<p class="gate-error${photoNoticeOk ? " is-ok" : ""}" role="status">${esc(photoNotice)}</p>` : ""}
+      <p class="photo-status">${shown.length ? esc(count(shown.length, "item on this page", "items on this page")) : ""}</p>
       ${empty}
       <div class="gallery" data-gallery="${galleryKind}" data-scope="${esc(scope)}">${cards}</div>
     </section>`;
@@ -1165,12 +1244,11 @@ function onAddPhotos(event) {
   const input = event.target.closest("[data-add-photos]");
   if (!input || !input.files || !input.files.length) return;
   const scope = input.dataset.addPhotos;
-  const files = [...input.files].filter(isImageFile);
-  const password = pendingPassword;
+  const files = [...input.files].filter((file) => isImageFile(file) || isVideoFile(file));
   input.value = "";
   closePhotoGate();
-  if (!files.length || !password) return;
-  showAddedPhotos(scope, files, password);
+  if (!files.length) return;
+  showAddedPhotos(scope, files);
 }
 
 function onSearch(event) {
@@ -1190,7 +1268,7 @@ function showPasswordGate() {
   const gate = document.getElementById("gate");
   const input = document.getElementById("gate-password");
   const error = document.getElementById("gate-error");
-  error.textContent = "Incorrect password.";
+  error.textContent = "";
   error.hidden = true;
   document.getElementById("gate-password-step").hidden = false;
   document.getElementById("gate-choose-step").hidden = true;
@@ -1200,96 +1278,100 @@ function showPasswordGate() {
   input.focus();
 }
 
-function checkPassword(password) {
-  return fetch("/api/auth", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ password }),
-  }).then(async (response) => {
-    if (response.status === 401) return "denied";
-    if (response.status === 429) return "limited";
-    if (!response.ok) return "down";
-    return "ok";
-  });
+// Runs `next` once the visitor has unlocked catalogue downloads.
+async function withDownloadAccess(next, onError) {
+  try {
+    const response = await fetch("/api/catalogue/access", { cache: "no-store" });
+    if (!response.ok) throw new Error();
+    const access = await response.json();
+    if (access.unlocked) return next();
+    if (!access.configured) return onError("Downloads are not available yet. Please contact an admin.");
+  } catch (err) {
+    return onError("The download service is not reachable. Try again shortly.");
+  }
+  afterUnlock = next;
+  showPasswordGate();
+}
+
+function showGateError(message) {
+  afterUnlock = null;
+  showPasswordGate();
+  const error = document.getElementById("gate-error");
+  document.getElementById("gate-password-text").textContent = "Catalogue downloads are protected.";
+  document.getElementById("gate-password").closest("label").hidden = true;
+  document.getElementById("gate-continue").hidden = true;
+  document.getElementById("gate-cancel").textContent = "Close";
+  error.textContent = message;
+  error.hidden = false;
+  document.getElementById("gate-cancel").focus();
 }
 
 function openPhotoGate(scope) {
-  pendingRemoveId = null;
-  pendingPhotoScope = scope;
-  document.getElementById("gate-password-text").textContent = "Enter the password to add photos.";
-  document.getElementById("gate-continue").textContent = "Continue";
-  showPasswordGate();
+  const file = document.getElementById("photo-pick");
+  if (!file) return;
+  file.dataset.addPhotos = scope;
+  document.getElementById("gate-choose-text").textContent = isAdmin()
+    ? "Choose the photos or videos to add."
+    : "Choose the photos or videos to add. An admin will review them before they go live.";
+  document.getElementById("gate-password-step").hidden = true;
+  document.getElementById("gate-choose-step").hidden = false;
+  document.getElementById("gate").hidden = false;
+  migrateLocalPhotos();
+  try {
+    if (typeof file.showPicker === "function") file.showPicker();
+  } catch (err) {
+    // The Choose pictures button opens the gallery from a direct tap.
+  }
 }
 
 function openRemoveGate(id) {
-  pendingPhotoScope = null;
-  pendingRemoveId = id;
-  document.getElementById("gate-password-text").textContent = "Enter the password to remove this photo.";
-  document.getElementById("gate-continue").textContent = "Remove";
-  showPasswordGate();
+  const question = isAdmin() ? "Remove this permanently?" : "Ask an admin to remove this?";
+  if (confirm(question)) removeUserPhoto(id);
 }
 
 function closePhotoGate() {
-  pendingPhotoScope = null;
-  pendingRemoveId = null;
-  pendingPassword = "";
+  afterUnlock = null;
   document.getElementById("gate").hidden = true;
   document.getElementById("gate-password-step").hidden = false;
   document.getElementById("gate-choose-step").hidden = true;
-  document.getElementById("gate-password-text").textContent = "Enter the password to add photos.";
-  document.getElementById("gate-continue").textContent = "Continue";
+  document.getElementById("gate-password-text").textContent = "Enter the password to download this catalogue.";
+  document.getElementById("gate-password").closest("label").hidden = false;
+  document.getElementById("gate-continue").hidden = false;
+  document.getElementById("gate-cancel").textContent = "Cancel";
 }
 
 async function onPhotoGate() {
   const input = document.getElementById("gate-password");
   const error = document.getElementById("gate-error");
   const button = document.getElementById("gate-continue");
-  const password = input.value;
-  error.textContent = "Incorrect password.";
+  if (button.disabled) return;
   error.hidden = true;
   button.disabled = true;
-  let result = "down";
+  let message = "";
   try {
-    result = await checkPassword(password);
+    const response = await fetch("/api/catalogue/unlock", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: input.value }),
+    });
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}));
+      message = payload.error || "Could not check the password.";
+    }
   } catch (err) {
-    result = "down";
+    message = "The download service is not reachable. Try again shortly.";
   }
   button.disabled = false;
-  if (result === "denied") {
+  if (message) {
+    error.textContent = message;
     error.hidden = false;
     input.focus();
     input.select();
     return;
   }
-  if (result === "limited") {
-    error.textContent = "Too many tries. Wait a few minutes.";
-    error.hidden = false;
-    return;
-  }
-  if (result !== "ok") {
-    error.textContent = "The photo store is not reachable. Open this site from the inventory server.";
-    error.hidden = false;
-    return;
-  }
-  if (pendingRemoveId) {
-    const id = pendingRemoveId;
-    closePhotoGate();
-    await removeUserPhoto(id, password);
-    migrateLocalPhotos(password);
-    return;
-  }
-  const file = document.getElementById("photo-pick");
-  if (!file || !pendingPhotoScope) return;
-  pendingPassword = password;
-  file.dataset.addPhotos = pendingPhotoScope;
-  document.getElementById("gate-password-step").hidden = true;
-  document.getElementById("gate-choose-step").hidden = false;
-  migrateLocalPhotos(password);
-  try {
-    if (typeof file.showPicker === "function") file.showPicker();
-  } catch (err) {
-    // The Choose pictures button opens the gallery from a direct tap.
-  }
+  const next = afterUnlock;
+  closePhotoGate();
+  if (next) next();
 }
 
 function onClick(event) {
@@ -1304,6 +1386,13 @@ function onClick(event) {
   const openCat = event.target.closest("[data-open-catalogue]");
   if (openCat) {
     openCatalogueModal(openCat.dataset.openCatalogue || "", openCat.dataset.preselectCity || "");
+    return;
+  }
+  const download = event.target.closest('a[href^="/api/catalogue/"]');
+  if (download) {
+    event.preventDefault();
+    const href = download.getAttribute("href");
+    withDownloadAccess(() => { window.location.href = href; }, showGateError);
     return;
   }
   if (event.target.id === "catalogue-modal") {
@@ -1392,13 +1481,13 @@ function onClick(event) {
 }
 
 function onKey(event) {
+  if (!document.getElementById("gate").hidden && event.key === "Escape") {
+    closePhotoGate();
+    return;
+  }
   const catModal = document.getElementById("catalogue-modal");
   if (catModal && !catModal.hidden && event.key === "Escape") {
     closeCatalogueModal();
-    return;
-  }
-  if (!document.getElementById("gate").hidden && event.key === "Escape") {
-    closePhotoGate();
     return;
   }
   if (openPicker && event.key === "Escape") {
@@ -1416,6 +1505,7 @@ function onKey(event) {
   }
   if (lightboxIndex < 0) return;
   if (event.key === "Escape") closeLightbox();
+  if (event.target.tagName === "VIDEO") return;
   if (event.key === "ArrowRight") {
     event.preventDefault();
     stepLightbox(1);
@@ -1488,14 +1578,16 @@ function paintLightbox() {
   document.body.classList.add("lightbox-open");
   lightbox.innerHTML = `
     <button class="lightbox-close" type="button" data-close>Close</button>
-    <div class="lightbox-tools">
+    ${photo.video ? "" : `<div class="lightbox-tools">
       <button type="button" data-zoom-out aria-label="Zoom out">−</button>
       <button type="button" data-zoom-in aria-label="Zoom in">+</button>
-    </div>
+    </div>`}
     ${nav}
     <figure>
       <div class="lightbox-frame">
-        <img src="${esc(photo.src)}" alt="${esc(photo.project)} — ${esc(photo.caption)}" data-zoom-image>
+        ${photo.video
+          ? `<video src="${esc(photo.src)}" controls autoplay playsinline></video>`
+          : `<img src="${esc(photo.src)}" alt="${esc(photo.project)} — ${esc(photo.caption)}" data-zoom-image>`}
       </div>
       <figcaption>
         <span class="project">${esc(photo.project)}</span><br>
@@ -1662,7 +1754,16 @@ function paintCatalogueList() {
   updateCatalogueSummary();
 }
 
-async function downloadSelectedCatalogue(format) {
+function downloadSelectedCatalogue(format) {
+  const err = document.getElementById("cat-error");
+  err.hidden = true;
+  return withDownloadAccess(() => fetchSelectedCatalogue(format), (message) => {
+    err.textContent = message;
+    err.hidden = false;
+  });
+}
+
+async function fetchSelectedCatalogue(format) {
   const cities = [...selectedCatalogueCities];
   if (!cities.length) return;
   const pdfBtn = document.getElementById("cat-download-pdf");

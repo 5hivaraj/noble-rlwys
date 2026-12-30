@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
-  <title>Admin Console — Pearl Tech Solutions | Railway Inventory</title>
+  <title>Staff Console — Pearl Tech Solutions | Railway Inventory</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/admin.css?v=2">
+  <link rel="stylesheet" href="/admin.css?v=5">
 </head>
 <body>
   <header class="admin-topbar">
@@ -16,21 +16,31 @@
       <a href="/" class="admin-logo-link" title="Back to live site">
         <img src="/assets/pearl-tech-solutions.jpg" width="800" height="179" alt="Pearl Tech Solutions" class="admin-logo">
       </a>
-      <span class="admin-badge">Admin Console</span>
+      <span class="admin-badge" id="role-badge">Staff Console</span>
     </div>
     <div class="admin-top-actions">
       <a href="/" class="btn btn-ghost">View Live Site</a>
+      <button type="button" id="btn-bell" class="btn btn-outline bell-btn" aria-label="Notifications" hidden>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
+        <span id="bell-count" class="count-badge" hidden>0</span>
+      </button>
+      <span id="account-label" class="account-label" hidden></span>
+      <button type="button" id="btn-account" class="btn btn-ghost" title="Change my password" hidden></button>
       <button type="button" id="btn-logout" class="btn btn-outline" hidden>Sign Out</button>
     </div>
   </header>
 
   <main id="login-view" class="login-wrap" hidden>
     <div class="login-card">
-      <h1>Admin Sign In</h1>
-      <p class="muted">Manage states, cities, media types, and S3 photos for <strong>railway-ads.com</strong>.</p>
+      <h1>Sign In</h1>
+      <p class="muted">Staff access for <strong>railway-ads.com</strong>. Ask an admin if you need an account.</p>
       <form id="login-form">
         <label class="field-label">
-          <span>Admin Password</span>
+          <span>Username</span>
+          <input id="login-username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+        </label>
+        <label class="field-label">
+          <span>Password</span>
           <input id="login-password" type="password" autocomplete="current-password" required>
         </label>
         <p id="login-error" class="form-error" hidden></p>
@@ -40,13 +50,21 @@
   </main>
 
   <main id="dashboard-view" class="admin-shell" hidden>
+    <div id="notice-banner" class="notice-banner" role="status" hidden>
+      <span id="notice-text"></span>
+      <button type="button" id="btn-notice" class="btn btn-primary btn-sm">Review now</button>
+    </div>
+
     <section id="kpi-strip" class="kpi-strip" aria-label="Inventory summary"></section>
 
     <nav class="tab-bar" role="tablist" aria-label="Admin sections">
-      <button type="button" class="tab-btn is-active" data-tab="cities" role="tab" aria-selected="true">Cities &amp; Inventory</button>
-      <button type="button" class="tab-btn" data-tab="states" role="tab" aria-selected="false">States</button>
-      <button type="button" class="tab-btn" data-tab="media" role="tab" aria-selected="false">Media Types</button>
-      <button type="button" class="tab-btn" data-tab="photos" role="tab" aria-selected="false">S3 Photos</button>
+      <button type="button" class="tab-btn is-active" data-admin-only data-tab="cities" role="tab" aria-selected="true">Cities &amp; Inventory</button>
+      <button type="button" class="tab-btn" data-admin-only data-tab="states" role="tab" aria-selected="false">States</button>
+      <button type="button" class="tab-btn" data-admin-only data-tab="media" role="tab" aria-selected="false">Media Types</button>
+      <button type="button" class="tab-btn" data-tab="photos" role="tab" aria-selected="false">Photos &amp; Videos</button>
+      <button type="button" class="tab-btn" data-tab="requests" role="tab" aria-selected="false"><span id="requests-tab-label">Approvals</span> <span id="requests-count" class="count-badge" hidden>0</span></button>
+      <button type="button" class="tab-btn" data-admin-only data-tab="team" role="tab" aria-selected="false">Team</button>
+      <button type="button" class="tab-btn" data-admin-only data-tab="downloads" role="tab" aria-selected="false">Download Password</button>
     </nav>
 
     <!-- CITIES TAB -->
@@ -83,7 +101,7 @@
                 <th class="num">Formats</th>
                 <th class="num">Faces</th>
                 <th class="num">Area (Sq Ft)</th>
-                <th class="num">S3 Photos</th>
+                <th class="num">Media</th>
                 <th class="actions-col">Actions</th>
               </tr>
             </thead>
@@ -160,8 +178,8 @@
       <div class="panel-card">
         <div class="panel-head">
           <div>
-            <h2>Upload Photos to S3</h2>
-            <p class="muted">Photos are resized and stored privately in the <code>pearl-railway-photos</code> S3 bucket.</p>
+            <h2>Upload Photos &amp; Videos</h2>
+            <p class="muted" id="upload-help">Photos go live on the website as soon as they are uploaded.</p>
           </div>
         </div>
         <form id="upload-photo-form" class="upload-grid">
@@ -178,20 +196,28 @@
             <select id="up-media"></select>
           </label>
           <label class="field-label">
-            <span>Images (JPG / PNG / WebP)</span>
-            <input id="up-files" type="file" accept="image/*" multiple required>
+            <span id="up-files-label">Photos or videos</span>
+            <input id="up-files" type="file" accept="image/*,video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" multiple required>
           </label>
           <div class="upload-submit">
-            <button type="submit" id="btn-upload-s3" class="btn btn-primary">Upload to S3</button>
+            <button type="submit" id="btn-upload-s3" class="btn btn-primary">Upload Photos</button>
           </div>
+        </form>
+        <form id="video-limit-form" class="video-limit-form" data-admin-only>
+          <label class="inline-field">
+            <span>Maximum video size (MB)</span>
+            <input id="video-limit" type="number" min="1" max="500" step="1" required>
+          </label>
+          <button type="submit" class="btn btn-outline">Save Limit</button>
+          <span class="muted">Applies to every new video upload.</span>
         </form>
       </div>
 
       <div class="panel-card">
         <div class="panel-head">
           <div>
-            <h2>S3 Photo Library</h2>
-            <p class="muted">Browse, reassign, rename, or permanently delete uploaded photos in S3.</p>
+            <h2>Photo &amp; Video Library</h2>
+            <p class="muted" id="library-help">Browse, reassign, rename, or permanently delete uploaded photos.</p>
           </div>
           <span id="photo-count-label" class="muted count-pill"></span>
         </div>
@@ -212,7 +238,172 @@
         <div id="photos-grid" class="photos-grid"></div>
       </div>
     </section>
+
+    <!-- APPROVALS TAB -->
+    <section id="tab-requests" class="tab-panel" hidden>
+      <div class="panel-card">
+        <div class="panel-head">
+          <div>
+            <h2 id="requests-title">Pending Approvals</h2>
+            <p class="muted" id="requests-help">Photo changes from users stay hidden until an admin approves them.</p>
+          </div>
+        </div>
+        <div id="pending-grid" class="photos-grid"></div>
+      </div>
+      <div class="panel-card">
+        <div class="panel-head"><h2>History</h2></div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr><th>Change</th><th>File</th><th>Location</th><th>Requested by</th><th>Status</th><th>Reviewed</th></tr>
+            </thead>
+            <tbody id="history-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TEAM TAB -->
+    <section id="tab-team" class="tab-panel" hidden>
+      <div class="panel-card">
+        <div class="panel-head">
+          <div>
+            <h2>Team Accounts</h2>
+            <p class="muted" id="team-help"></p>
+          </div>
+          <button type="button" id="btn-open-add-account" class="btn btn-primary">+ Add Account</button>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr><th>Name</th><th>Role</th><th>Access</th><th>Status</th><th>Created by</th><th class="actions-col">Actions</th></tr>
+            </thead>
+            <tbody id="team-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- DOWNLOAD PASSWORD TAB -->
+    <section id="tab-downloads" class="tab-panel" hidden>
+      <div class="panel-card">
+        <div class="panel-head">
+          <div>
+            <h2>Catalogue Download Password</h2>
+            <p class="muted">Visitors need this password to download PDF and Excel catalogues. Signed-in admins can always download.</p>
+          </div>
+        </div>
+        <p id="download-status" class="download-status"></p>
+        <form id="download-form" class="narrow-form">
+          <label class="field-label">
+            <span>New download password (at least 6 characters)</span>
+            <input id="download-password" type="password" autocomplete="new-password" minlength="6" maxlength="128" required>
+          </label>
+          <label class="checkbox-row"><input type="checkbox" data-reveal="download-password"><span>Show password</span></label>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary">Save Password</button>
+            <button type="button" id="btn-clear-download" class="btn btn-danger" hidden>Turn Off Visitor Downloads</button>
+          </div>
+        </form>
+      </div>
+    </section>
   </main>
+
+  <!-- MODAL: ADD / EDIT ACCOUNT -->
+  <div id="modal-account" class="modal-backdrop" hidden>
+    <div class="modal-card modal-md">
+      <div class="modal-head">
+        <h3 id="account-modal-title">Add Account</h3>
+        <button type="button" class="icon-close" data-close-modal aria-label="Close">&times;</button>
+      </div>
+      <form id="account-form">
+        <input id="account-edit-id" type="hidden">
+        <label class="field-label" id="account-role-field">
+          <span>Role</span>
+          <select id="account-role">
+            <option value="user">User (photo and video changes need approval)</option>
+            <option value="admin">Admin (full control and approvals)</option>
+          </select>
+        </label>
+        <div class="two-col">
+          <label class="field-label">
+            <span>Full name</span>
+            <input id="account-name" type="text" required maxlength="80">
+          </label>
+          <label class="field-label">
+            <span>Username</span>
+            <input id="account-username" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required maxlength="60">
+          </label>
+        </div>
+        <div id="account-password-fields">
+        <label class="field-label">
+          <span id="account-password-label">Password (at least 8 characters)</span>
+          <input id="account-password" type="password" autocomplete="new-password" minlength="8" maxlength="128">
+        </label>
+        <label class="checkbox-row"><input type="checkbox" data-reveal="account-password"><span>Show password</span></label>
+        </div>
+        <fieldset id="assign-field" class="assign-field">
+          <legend>Assigned states and stations</legend>
+          <input id="assign-search" type="search" placeholder="Search stations..." aria-label="Search stations">
+          <p id="assign-summary" class="muted"></p>
+          <div id="assign-list" class="assign-list"></div>
+        </fieldset>
+        <p id="account-error" class="form-error" hidden></p>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost" data-close-modal>Cancel</button>
+          <button type="submit" id="btn-save-account" class="btn btn-primary">Save Account</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: REJECT REQUEST -->
+  <div id="modal-reject" class="modal-backdrop" hidden>
+    <div class="modal-card modal-sm">
+      <div class="modal-head">
+        <h3>Reject Request</h3>
+        <button type="button" class="icon-close" data-close-modal aria-label="Close">&times;</button>
+      </div>
+      <form id="reject-form">
+        <input id="reject-id" type="hidden">
+        <label class="field-label">
+          <span>Reason for the user (optional)</span>
+          <input id="reject-note" type="text" maxlength="300">
+        </label>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost" data-close-modal>Cancel</button>
+          <button type="submit" class="btn btn-danger">Reject</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: CHANGE PASSWORD -->
+  <div id="modal-password" class="modal-backdrop" hidden>
+    <div class="modal-card modal-sm">
+      <div class="modal-head">
+        <h3 id="password-title">Change My Password</h3>
+        <button type="button" class="icon-close" data-close-modal aria-label="Close">&times;</button>
+      </div>
+      <form id="password-form">
+        <input id="password-account-id" type="hidden">
+        <p id="password-help" class="muted" hidden>This person will be signed out and must use the new password to sign in again.</p>
+        <label class="field-label" id="current-password-field">
+          <span>Current password</span>
+          <input id="current-password" type="password" autocomplete="current-password" required>
+        </label>
+        <label class="field-label">
+          <span>New password (at least 8 characters)</span>
+          <input id="new-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
+        </label>
+        <label class="checkbox-row"><input type="checkbox" data-reveal="new-password"><span>Show password</span></label>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost" data-close-modal>Cancel</button>
+          <button type="submit" class="btn btn-primary">Change Password</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
   <!-- MODAL: ADD CITY -->
   <div id="modal-add-city" class="modal-backdrop" hidden>
@@ -328,13 +519,13 @@
   <div id="modal-photo" class="modal-backdrop" hidden>
     <div class="modal-card modal-sm">
       <div class="modal-head">
-        <h3>Edit S3 Photo</h3>
+        <h3>Edit Media</h3>
         <button type="button" class="icon-close" data-close-modal>&times;</button>
       </div>
       <form id="photo-edit-form">
         <input type="hidden" id="edit-photo-id">
         <div class="photo-modal-preview">
-          <img id="edit-photo-img" src="" alt="">
+          <img id="edit-photo-img" src="" alt=""><video id="edit-photo-video" controls preload="metadata" hidden></video>
         </div>
         <label class="field-label">
           <span>Caption / Filename</span>
@@ -362,6 +553,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="/admin.js?v=1"></script>
+  <script src="/admin.js?v=4"></script>
 </body>
 </html>

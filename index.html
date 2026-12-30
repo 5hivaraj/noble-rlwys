@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=21">
+  <link rel="stylesheet" href="styles.css?v=26">
 </head>
 <body>
   <section id="welcome-cover">
@@ -19,10 +19,6 @@
     <div class="cover-top-bar">
       <div class="logo-glass-badge">
         <img class="brand-logo" src="assets/pearl-tech-solutions.jpg" width="800" height="179" alt="Pearl Tech Solutions">
-      </div>
-      <div class="live-badge">
-        <span class="live-dot"></span>
-        11 December 2026 Inventory
       </div>
     </div>
     <div class="cover-glass-card">
@@ -73,10 +69,10 @@
   <div id="gate" class="gate" hidden>
     <div class="gate-card" id="gate-card">
       <div id="gate-password-step">
-        <h2>Password</h2>
-        <p id="gate-password-text">Enter the password to add photos.</p>
+        <h2>Download password</h2>
+        <p id="gate-password-text">Enter the password to download this catalogue.</p>
         <label class="gate-field">Password
-          <input id="gate-password" type="password" autocomplete="new-password" spellcheck="false">
+          <input id="gate-password" type="password" autocomplete="off" spellcheck="false">
         </label>
         <p id="gate-error" class="gate-error" hidden>Incorrect password.</p>
         <div class="gate-actions">
@@ -85,13 +81,13 @@
         </div>
       </div>
       <div id="gate-choose-step" hidden>
-        <h2>Choose pictures</h2>
-        <p>Password accepted. Choose the pictures to add.</p>
+        <h2>Choose photos or videos</h2>
+        <p id="gate-choose-text">Choose the photos or videos to add.</p>
         <div class="gate-actions">
           <button type="button" id="gate-choose-cancel">Cancel</button>
           <label class="add-photo file-hit">
-            Choose pictures
-            <input id="photo-pick" type="file" accept="image/*" multiple>
+            Choose files
+            <input id="photo-pick" type="file" accept="image/*,video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" multiple>
           </label>
         </div>
       </div>
@@ -127,6 +123,6 @@
   </div>
   <noscript><p class="noscript">This page needs JavaScript to browse the inventory.</p></noscript>
   <script src="data/assets.js?v=8"></script>
-  <script src="app.js?v=23"></script>
+  <script src="app.js?v=25"></script>
 </body>
 </html>
