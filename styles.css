@@ -1016,32 +1016,6 @@ table.sheet { width: 100%; border-collapse: collapse; }
 
 .photo-box .gallery { margin-top: 12px; }
 
-.add-photo {
-  display: inline-flex;
-  align-items: center;
-  padding: 8px 14px;
-  border-radius: 8px;
-  background: var(--teal);
-  color: #fff;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.file-hit {
-  position: relative;
-  overflow: hidden;
-}
-
-.file-hit input {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0;
-  font-size: 16px;
-  cursor: pointer;
-}
-
 .model-layout {
   display: grid;
   grid-template-columns: minmax(240px, 320px) minmax(0, 1fr);
@@ -1133,17 +1107,6 @@ table.sheet { width: 100%; border-collapse: collapse; }
 
 .shot .caption { display: block; font-size: 0.88rem; line-height: 1.3; }
 
-.shot-remove {
-  margin-top: 4px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 0.82rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
 .site-footer {
   margin-top: 22px;
   padding-top: 1.25rem;
@@ -1234,9 +1197,7 @@ table.sheet { width: 100%; border-collapse: collapse; }
 }
 
 .gate[hidden],
-.gate [hidden],
-#gate-password-step[hidden],
-#gate-choose-step[hidden] { display: none; }
+.gate [hidden] { display: none; }
 
 .gate-card {
   width: min(380px, 100%);

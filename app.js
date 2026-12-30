@@ -17,9 +17,6 @@ let userPhotos = [];
 let lightboxZoom = 1;
 let account = null;
 let afterUnlock = null;
-let photoNotice = "";
-let photoNoticeOk = false;
-let photoNoticeTimer = 0;
 let inventorySignature = "";
 const selectedCatalogueCities = new Set();
 
@@ -37,14 +34,6 @@ function loadAccount() {
 
 function isAdmin() {
   return Boolean(account) && (account.role === "admin" || account.role === "superadmin");
-}
-
-function canEditPhotos(scope) {
-  if (!account) return false;
-  if (isAdmin()) return true;
-  const [stateId, locationId] = scope.split(":")[1].split("/");
-  const assigned = account.assignments || [];
-  return assigned.includes(stateId) || assigned.includes(`${stateId}/${locationId}`);
 }
 
 function loadLiveInventory() {
@@ -81,9 +70,7 @@ function boot() {
     render();
   });
   document.addEventListener("input", onSearch);
-  document.addEventListener("change", onAddPhotos);
   document.getElementById("gate-cancel").addEventListener("click", closePhotoGate);
-  document.getElementById("gate-choose-cancel").addEventListener("click", closePhotoGate);
   document.getElementById("gate-continue").addEventListener("click", onPhotoGate);
   document.getElementById("gate-password").addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
@@ -180,76 +167,17 @@ function exploreInventory() {
   location.hash = view.mode === "stations" ? `#/${view.state.id}/stations` : `#/${view.state.id}`;
 }
 
-function openPhotoDb() {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open("pearl-lampads-photos", 1);
-    request.onupgradeneeded = () => {
-      const db = request.result;
-      if (!db.objectStoreNames.contains("photos")) {
-        db.createObjectStore("photos", { keyPath: "id" });
-      }
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-}
-
-function readLocalPhotoRows() {
-  return openPhotoDb().then(
-    (db) =>
-      new Promise((resolve, reject) => {
-        const request = db.transaction("photos", "readonly").objectStore("photos").getAll();
-        request.onsuccess = () => resolve(request.result || []);
-        request.onerror = () => reject(request.error);
-      })
-  ).then((rows) => {
-    const stationKeys = [...new Set(rows.filter((row) => String(row.scope).startsWith("station:")).map((row) => row.scope.slice(8)))];
-    if (stationKeys.length !== 1) return rows;
-    const moved = [];
-    rows.forEach((row) => {
-      if (!String(row.scope).startsWith("media:")) return;
-      row.scope = `place:${stationKeys[0]}/${row.scope.slice(6)}`;
-      moved.push(row);
-    });
-    if (!moved.length) return rows;
-    return openPhotoDb().then(
-      (db) =>
-        new Promise((resolve, reject) => {
-          const tx = db.transaction("photos", "readwrite");
-          const store = tx.objectStore("photos");
-          moved.forEach((row) => store.put(row));
-          tx.oncomplete = () => resolve(rows);
-          tx.onerror = () => reject(tx.error);
-        })
-    );
-  });
-}
-
-function deleteLocalPhoto(id) {
-  return openPhotoDb().then(
-    (db) =>
-      new Promise((resolve, reject) => {
-        const tx = db.transaction("photos", "readwrite");
-        tx.objectStore("photos").delete(id);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      })
-  );
-}
-
 function photoSignature(photos) {
-  return photos.map((photo) => `${photo.id}:${photo.scope}:${photo.localOnly ? 1 : 0}`).join("|");
+  return photos.map((photo) => `${photo.id}:${photo.scope}:${photo.caption}`).join("|");
 }
 
+// Media is managed in the staff panel; the public site only displays it.
 function loadUserPhotos() {
-  return Promise.all([
-    fetch("/api/photos", { cache: "no-store" }).then((response) => {
-      if (!response.ok) throw new Error("photo store");
-      return response.json();
-    }),
-    readLocalPhotoRows().catch(() => []),
-  ]).then(([payload, localRows]) => {
-    const shared = (payload.photos || []).map((photo) => ({
+  return fetch("/api/photos", { cache: "no-store" }).then((response) => {
+    if (!response.ok) throw new Error("photo store");
+    return response.json();
+  }).then((payload) => {
+    const next = (payload.photos || []).map((photo) => ({
       id: photo.id,
       scope: photo.scope,
       src: photo.src,
@@ -257,185 +185,10 @@ function loadUserPhotos() {
       caption: photo.name,
       video: photo.kind === "video",
     }));
-    const sharedIds = new Set(shared.map((photo) => photo.id));
-    const local = localRows
-      .filter((row) => row && row.blob && !sharedIds.has(row.id))
-      .map((row) => ({
-        id: row.id,
-        scope: row.scope,
-        src: URL.createObjectURL(row.blob),
-        project: "Added here",
-        caption: row.name,
-        localOnly: true,
-      }));
-    const next = shared.concat(local);
-    const changed = photoSignature(next) !== photoSignature(userPhotos);
-    if (!changed) {
-      next.forEach((photo) => {
-        if (photo.localOnly && String(photo.src).startsWith("blob:")) URL.revokeObjectURL(photo.src);
-      });
-      return false;
-    }
-    userPhotos.forEach((photo) => {
-      if (photo.localOnly && String(photo.src).startsWith("blob:")) URL.revokeObjectURL(photo.src);
-    });
+    if (photoSignature(next) === photoSignature(userPhotos)) return false;
     userPhotos = next;
     return true;
   });
-}
-
-function setPhotoNotice(text, ok = false) {
-  photoNotice = text;
-  photoNoticeOk = ok;
-  clearTimeout(photoNoticeTimer);
-  if (!text) return;
-  photoNoticeTimer = setTimeout(() => {
-    photoNotice = "";
-    render();
-  }, 6000);
-}
-
-function isVideoFile(file) {
-  return file.type.startsWith("video/") || /\.(mp4|m4v|mov|webm)$/i.test(file.name);
-}
-
-// Videos go up one per request; photos keep going up together.
-async function uploadMedia(scope, files) {
-  const videos = files.filter(isVideoFile);
-  const images = files.filter((file) => !isVideoFile(file));
-  const result = { count: 0, pending: false, errors: [], expired: false };
-  const post = async (url, batch) => {
-    const body = new FormData();
-    body.append("scope", scope);
-    batch.forEach((file) => body.append("file", file));
-    const response = await fetch(url, { method: "POST", body });
-    const payload = await response.json().catch(() => ({}));
-    if (response.status === 401) {
-      result.expired = true;
-      return;
-    }
-    if (!response.ok) {
-      result.errors.push(payload.error || (response.status === 413 ? "That upload is too large." : "That file could not be saved."));
-      return;
-    }
-    result.pending = Boolean(payload.pending);
-    result.count += (payload.pending ? payload.requests : payload.photos).length;
-  };
-  if (videos.length) {
-    const response = await fetch("/api/video-limit", { cache: "no-store" });
-    if (response.status === 401) return { ...result, expired: true };
-    if (!response.ok) throw new Error("Could not check the video size limit.");
-    const { limitMb } = await response.json();
-    for (const file of videos) {
-      if (file.size > limitMb * 1024 * 1024) {
-        result.errors.push(`"${file.name}" is larger than the ${limitMb} MB video limit.`);
-      } else {
-        await post("/api/videos", [file]);
-        if (result.expired) return result;
-      }
-    }
-  }
-  if (images.length) await post("/api/photos", images);
-  return result;
-}
-
-async function showAddedPhotos(scope, files) {
-  setPhotoNotice("Uploading...", true);
-  clearTimeout(photoNoticeTimer);
-  render();
-  try {
-    const result = await uploadMedia(scope, files);
-    if (result.expired) {
-      account = null;
-      setPhotoNotice("Your session expired. Sign in again to upload.");
-      render();
-      return;
-    }
-    const done = result.pending
-      ? "Sent for approval. Your uploads will appear here once an admin approves them."
-      : "";
-    if (result.errors.length) {
-      setPhotoNotice([result.count ? `${result.count} uploaded.` : "", ...result.errors].filter(Boolean).join(" "));
-    } else {
-      setPhotoNotice(done, true);
-    }
-    await loadUserPhotos();
-    render();
-    if (!result.pending && result.count && !result.errors.length) {
-      const fresh = document.querySelector(".hero-preview.is-photo, .station-hero, [data-gallery='added']");
-      if (fresh) fresh.scrollIntoView({ block: "center" });
-    }
-  } catch (err) {
-    setPhotoNotice("The upload could not be completed. Check your connection and try again.");
-    render();
-  }
-}
-
-function removeUserPhoto(id) {
-  const local = userPhotos.find((photo) => photo.id === id && photo.localOnly);
-  if (local) {
-    return deleteLocalPhoto(id)
-      .catch(() => {})
-      .then(() => loadUserPhotos())
-      .then(() => {
-        closeLightbox();
-        render();
-      });
-  }
-  return fetch(`/api/photos/${encodeURIComponent(id)}`, { method: "DELETE" })
-    .then(async (response) => {
-      const payload = await response.json().catch(() => ({}));
-      if (response.status === 401) {
-        account = null;
-        setPhotoNotice("Your session expired. Sign in again to remove photos.");
-        render();
-        return;
-      }
-      if (!response.ok) {
-        setPhotoNotice(payload.error || "This photo could not be removed.");
-        render();
-        return;
-      }
-      if (payload.pending) {
-        setPhotoNotice("Removal sent for approval. It stays here until an admin approves it.", true);
-        render();
-        return;
-      }
-      setPhotoNotice("");
-      return loadUserPhotos().then(() => {
-        closeLightbox();
-        render();
-      });
-    })
-    .catch(() => {
-      setPhotoNotice("The photo store is not reachable.");
-      render();
-    });
-}
-
-function migrateLocalPhotos() {
-  if (!isAdmin()) return;
-  return readLocalPhotoRows()
-    .catch(() => [])
-    .then(async (rows) => {
-      let sent = false;
-      for (const row of rows) {
-        if (!row || !row.blob) continue;
-        const body = new FormData();
-        body.append("scope", row.scope);
-        body.append("sourceId", row.id);
-        const type = row.blob.type || "image/jpeg";
-        body.append("file", new File([row.blob], row.name || "photo.jpg", { type }));
-        const response = await fetch("/api/photos", { method: "POST", body });
-        if (!response.ok) continue;
-        sent = true;
-        await deleteLocalPhoto(row.id).catch(() => {});
-      }
-      if (!sent) return;
-      await loadUserPhotos();
-      render();
-    })
-    .catch(() => {});
 }
 
 function photosIn(scope) {
@@ -753,7 +506,6 @@ function photoHint(scope) {
 
 function photoBox(scope, photos) {
   const shown = photos || photosIn(scope);
-  const editable = canEditPhotos(scope);
   const cards = shown
     .map(
       (photo, index) => `
@@ -763,11 +515,10 @@ function photoBox(scope, photos) {
               ? `<span class="shot-media"><video src="${esc(photo.src)}#t=0.1" preload="metadata" muted playsinline tabindex="-1"></video><span class="play-badge" aria-label="Play video">&#9654;</span></span>`
               : `<img src="${esc(photo.src)}" alt="${esc(photo.caption)}">`}
             <span class="shot-copy">
-              <span class="project">${esc((photos ? photoPlaceName(photo) : "Added here") + (photo.localOnly ? " · only on this phone" : ""))}</span>
+              <span class="project">${esc(photos ? photoPlaceName(photo) : "Added here")}</span>
               <span class="caption">${esc(photo.caption)}</span>
             </span>
           </button>
-          ${editable ? `<button class="shot-remove" type="button" data-remove-photo="${esc(photo.id)}">Remove</button>` : ""}
         </div>`
     )
     .join("");
@@ -777,10 +528,8 @@ function photoBox(scope, photos) {
     <section class="photo-box">
       <div class="photo-box-head">
         <h2>Photos &amp; Videos</h2>
-        ${editable ? `<button class="add-photo" type="button" data-ask-photo="${esc(scope)}">Add photos or videos</button>` : ""}
       </div>
       <p class="photo-hint">${esc(photoHint(scope))}</p>
-      ${photoNotice ? `<p class="gate-error${photoNoticeOk ? " is-ok" : ""}" role="status">${esc(photoNotice)}</p>` : ""}
       <p class="photo-status">${shown.length ? esc(count(shown.length, "item on this page", "items on this page")) : ""}</p>
       ${empty}
       <div class="gallery" data-gallery="${galleryKind}" data-scope="${esc(scope)}">${cards}</div>
@@ -1235,22 +984,6 @@ function render() {
   }
 }
 
-function isImageFile(file) {
-  if (file.type.startsWith("image/")) return true;
-  return /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif)$/i.test(file.name);
-}
-
-function onAddPhotos(event) {
-  const input = event.target.closest("[data-add-photos]");
-  if (!input || !input.files || !input.files.length) return;
-  const scope = input.dataset.addPhotos;
-  const files = [...input.files].filter((file) => isImageFile(file) || isVideoFile(file));
-  input.value = "";
-  closePhotoGate();
-  if (!files.length) return;
-  showAddedPhotos(scope, files);
-}
-
 function onSearch(event) {
   if (event.target.id === "station-search") {
     stationQuery = event.target.value;
@@ -1270,8 +1003,6 @@ function showPasswordGate() {
   const error = document.getElementById("gate-error");
   error.textContent = "";
   error.hidden = true;
-  document.getElementById("gate-password-step").hidden = false;
-  document.getElementById("gate-choose-step").hidden = true;
   document.getElementById("gate-continue").disabled = false;
   input.value = "";
   gate.hidden = false;
@@ -1306,34 +1037,9 @@ function showGateError(message) {
   document.getElementById("gate-cancel").focus();
 }
 
-function openPhotoGate(scope) {
-  const file = document.getElementById("photo-pick");
-  if (!file) return;
-  file.dataset.addPhotos = scope;
-  document.getElementById("gate-choose-text").textContent = isAdmin()
-    ? "Choose the photos or videos to add."
-    : "Choose the photos or videos to add. An admin will review them before they go live.";
-  document.getElementById("gate-password-step").hidden = true;
-  document.getElementById("gate-choose-step").hidden = false;
-  document.getElementById("gate").hidden = false;
-  migrateLocalPhotos();
-  try {
-    if (typeof file.showPicker === "function") file.showPicker();
-  } catch (err) {
-    // The Choose pictures button opens the gallery from a direct tap.
-  }
-}
-
-function openRemoveGate(id) {
-  const question = isAdmin() ? "Remove this permanently?" : "Ask an admin to remove this?";
-  if (confirm(question)) removeUserPhoto(id);
-}
-
 function closePhotoGate() {
   afterUnlock = null;
   document.getElementById("gate").hidden = true;
-  document.getElementById("gate-password-step").hidden = false;
-  document.getElementById("gate-choose-step").hidden = true;
   document.getElementById("gate-password-text").textContent = "Enter the password to download this catalogue.";
   document.getElementById("gate-password").closest("label").hidden = false;
   document.getElementById("gate-continue").hidden = false;
@@ -1407,11 +1113,6 @@ function onClick(event) {
     closePhotoGate();
     return;
   }
-  const ask = event.target.closest("[data-ask-photo]");
-  if (ask) {
-    openPhotoGate(ask.dataset.askPhoto);
-    return;
-  }
   const toggle = event.target.closest("[data-picker-toggle]");
   if (toggle) {
     const kind = toggle.dataset.pickerToggle;
@@ -1421,11 +1122,6 @@ function onClick(event) {
   }
   if (openPicker && !event.target.closest(".field")) closePicker();
 
-  const remove = event.target.closest("[data-remove-photo]");
-  if (remove) {
-    openRemoveGate(remove.dataset.removePhoto);
-    return;
-  }
   if (event.target.closest("[data-zoom-in]")) {
     bumpZoom(1);
     return;
